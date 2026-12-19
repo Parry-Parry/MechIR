@@ -11,7 +11,10 @@ dependencies = [
   # `HookedEncoder`, all of which mechir imports. See docs/upgrading.md.
   "transformer_lens>=2.15,<3",
   "sae_lens>=6",
-  "torch",
+  # torch 2.16 refuses to load pre-1.6 (non-zip) checkpoints with
+  # weights_only=True, which is how transformers loads them. TAS-B, the
+  # bi-encoder used in the README and tests, is published only in that format.
+  "torch<2.16",
   # Upper bound is load-bearing, like the TransformerLens one above and for the
   # same reason: TransformerLens 2.x reaches into transformers internals that
   # 5.0 reorganised. Against transformers 5 every HookedTransformer test dies
