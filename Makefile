@@ -26,7 +26,7 @@ lint-fix:
 test:
 	$(UV) pytest -m "not integration"
 
-# Downloads ~1.4GB of models and datasets on a cold cache. Run nightly in CI
+# Downloads several GB of models and datasets on a cold cache. Run nightly in CI
 # (.github/workflows/integration.yml), not on every push. Set
 # MECHIR_RUN_LARGE=1 to additionally pull the Qwen checkpoints and the MS
 # MARCO passage corpus.

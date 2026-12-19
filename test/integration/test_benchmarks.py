@@ -12,6 +12,7 @@ from mechir.data import (
     RagExample,
     iter_examples,
     load_hotpotqa,
+    load_musique,
     load_trec_dl,
     sample_filler,
 )
@@ -103,6 +104,51 @@ def test_hotpotqa_documents_are_title_prefixed_text(hotpot):
 
 def test_hotpotqa_max_queries_is_respected():
     assert len(load_hotpotqa(split="validation", max_queries=2)) == 2
+
+
+# -- MuSiQue ---------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def musique():
+    return load_musique(split="validation", max_queries=5, hops=2)
+
+
+def test_musique_caps_candidates_but_keeps_every_gold(musique):
+    """The cap exists because MuSiQue ships 20 paragraphs and the context
+    budget and per-document forward passes both scale with that."""
+    assert len(musique) == 5
+    for example in musique:
+        assert len(example.documents) == 10
+        assert len(example.relevant) == 2, "hops=2 means two supporting paragraphs"
+        assert example.answer
+
+
+def test_musique_hop_filter_selects_supporting_count():
+    for hops in (3, 4):
+        for example in load_musique(max_queries=3, hops=hops):
+            assert len(example.relevant) == hops
+
+
+def test_musique_keeps_original_paragraph_order():
+    """Gold paragraphs bunched at the front would confound position with
+    relevance, which the causal measures are sensitive to."""
+    example = load_musique(max_queries=1, hops=2)[0]
+    indices = [int(doc_id) for doc_id in example.doc_ids]
+
+    assert indices == sorted(indices)
+
+
+def test_musique_subsampling_is_deterministic():
+    first = load_musique(max_queries=3, hops=2)
+    second = load_musique(max_queries=3, hops=2)
+
+    assert [e.doc_ids for e in first] == [e.doc_ids for e in second]
+
+
+def test_musique_uncapped_keeps_the_full_candidate_set():
+    for example in load_musique(max_queries=3, hops=2, max_documents=None):
+        assert len(example.documents) >= 17
 
 
 # -- TREC DL ---------------------------------------------------------------

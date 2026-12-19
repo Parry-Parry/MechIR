@@ -10,13 +10,34 @@ rankers. Assertions are therefore directional rather than absolute: a
 judged-relevant document should outscore a random one on average, and for
 most individual pairs. Measured separation at the time of writing:
 
-    TAS-B                 mean_rel=+95.06  mean_rand=+89.23  wins 11/12
+    GTE-ModernBERT        mean_rel=+965.09 mean_rand=+793.50 wins  7/8
+    GTE-reranker-ModernBERT mean_rel=+1.55 mean_rand=+0.70   wins  7/8
+    GTE-ModernColBERT     mean_rel=+28.39  mean_rand=+28.21  wins  8/8
+    BERT-base-dot-v5      mean_rel=+167.08 mean_rand=+162.14 wins  6/8
     MiniLM cross-encoder  mean_rel=-4.38   mean_rand=-10.45  wins 12/12
     MonoT5-small          mean_rel=-9.30   mean_rand=-11.08  wins  9/12
     Qwen3-Reranker-0.6B   mean_rel=-0.61   mean_rand=-3.11   wins  7/8
+    ColBERTv2             mean_rel=+13.17  mean_rand=+9.41   wins  6/8
+    SPLADE ensembledistil mean_rel=+8.19   mean_rand=+2.43   wins  8/8
+    RankT5-base           mean_rel=-9.74   mean_rand=-11.71  wins  6/8
+
+SPLADE separates widest, which is what a lexical collection should do to a
+lexical scorer. ColBERTv2 and RankT5 are the narrowest at 6/8, only just
+above the threshold below -- if either drops to 5/8 the cause is worth
+finding rather than relaxing.
+
+The ColBERT row is scored in the projected 128-dimensional space with the
+query and document markers, query augmentation and punctuation exclusion
+applied, which is what the checkpoint was trained for. Scoring the same
+pairs in the raw 768-dimensional encoder space gives +19.07 / +16.79 and the
+same 6/8: a bigger absolute number and a much narrower relative margin,
+which is the shape you would expect from a space nobody trained MaxSim in.
 
 No nDCG targets: they would be meaningless on this collection for these
 models and would bake in a misleading baseline.
+
+TAS-B, the bi-encoder used here until TransformerLens 4, is a DistilBERT model
+and lives on the ``legacy/tl2`` branch.
 """
 
 import os
@@ -26,14 +47,33 @@ import pandas as pd
 import pytest
 import torch
 
-from mechir import Cat, Dot, MonoT5
+from mechir import Cat, Dot, LateInteraction, MonoT5, Splade
 from mechir.data import CatDataCollator, DotDataCollator, MechIRDataset
 from mechir.perturb import perturbation
+from mechir.rank_metrics import (
+    PermutationParseError,
+    get_rank_metric,
+    parse_permutation,
+)
 
 DATASET = "vaswani"
-BI_ENCODER = "sebastian-hofstaetter/distilbert-dot-tas_b-b256-msmarco"
+# (checkpoint, pooling). A current ModernBERT model and a BERT one per family,
+# because the two take different paths through the bridge.
+BI_ENCODERS = [
+    ("Alibaba-NLP/gte-modernbert-base", "cls"),
+    ("sentence-transformers/msmarco-bert-base-dot-v5", "mean"),
+]
 CROSS_ENCODER = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+CROSS_ENCODERS = ["Alibaba-NLP/gte-reranker-modernbert-base", CROSS_ENCODER]
 MONOT5 = "castorini/monot5-small-msmarco-10k"
+SPLADE = "naver/splade-cocondenser-ensembledistil"
+COLBERTS = ["lightonai/GTE-ModernColBERT-v1", "colbert-ir/colbertv2.0"]
+RANKT5 = "Soyoung97/RankT5-base"
+# Small enough that a rollout re-running the full prefix for every token is
+# cheap. The rollout tests assert mechanics -- span bookkeeping, determinism,
+# that a patch moves the turn -- not generation quality, which this model has
+# none of on 1970s engineering abstracts.
+READER = "roneneldan/TinyStories-1M"
 
 N_QUERIES = 8
 SEED = 0
@@ -101,9 +141,10 @@ def assert_separates(positive_scores, negative_scores):
 # --------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def bi_encoder():
-    return Dot(BI_ENCODER, pooling_type="cls")
+@pytest.fixture(scope="module", params=BI_ENCODERS, ids=lambda p: p[0])
+def bi_encoder(request):
+    name, pooling = request.param
+    return Dot(name, pooling_type=pooling)
 
 
 def score_bi_encoder(model, pairs, doc_length=180):
@@ -193,9 +234,9 @@ def test_bi_encoder_patching_runs_on_real_data(bi_encoder, collection, patch_typ
 # --------------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def cross_encoder():
-    return Cat(CROSS_ENCODER)
+@pytest.fixture(scope="module", params=CROSS_ENCODERS)
+def cross_encoder(request):
+    return Cat(request.param)
 
 
 def score_cross_encoder(model, pairs, max_length=200):
@@ -207,13 +248,7 @@ def score_cross_encoder(model, pairs, max_length=200):
         max_length=max_length,
         truncation=True,
     )
-    scores, _ = model.score(
-        {
-            "input_ids": enc.input_ids,
-            "attention_mask": enc.attention_mask,
-            "token_type_ids": enc.token_type_ids,
-        }
-    )
+    scores, _ = model.score(dict(enc))
     return scores
 
 
@@ -236,11 +271,7 @@ def test_cross_encoder_patching_runs_on_real_data(cross_encoder, collection):
             max_length=32,
             truncation=True,
         )
-        return {
-            "input_ids": enc.input_ids,
-            "attention_mask": enc.attention_mask,
-            "token_type_ids": enc.token_type_ids,
-        }
+        return dict(enc)
 
     out, _ = cross_encoder.patch(
         batch([d for _, d in pairs]),
@@ -288,7 +319,7 @@ def test_monot5_patching_works_on_real_data(monot5, collection):
 
     `PatchedMixin` built `blocks.{layer}.…` names while `HookedEncoderDecoder`
     uses `encoder.{layer}.…` / `decoder.{layer}.…`, so every patching run
-    raised `KeyError: '_model.blocks.0.hook_resid_pre'`. Hook naming is now an
+    raised `KeyError: 'blocks.0.hook_resid_pre'`. Hook naming is now an
     architecture-level strategy and MonoT5 selects the encoder stack.
     """
     query, document = collection["positive"][0]
@@ -384,7 +415,8 @@ def test_cat_collator_emits_token_type_ids(mechir_dataset, cross_encoder):
     )
     batch = collate([mechir_dataset[i] for i in range(4)])
 
-    assert "token_type_ids" in batch["sequences"]
+    expects_types = "token_type_ids" in cross_encoder.tokenizer.model_input_names
+    assert ("token_type_ids" in batch["sequences"]) == expects_types
 
     scores, _ = cross_encoder.score(batch["sequences"])
     assert torch.isfinite(scores).all()
@@ -434,3 +466,443 @@ def test_qwen_reranker_separates_relevant_from_random(collection):
         return scores
 
     assert_separates(score(collection["positive"]), score(collection["negative"]))
+
+
+# --------------------------------------------------------------------------
+# LateInteraction / ColBERT
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module", params=COLBERTS)
+def late_interaction(request):
+    return LateInteraction(request.param)
+
+
+def score_late_interaction(model, pairs, doc_length=180, q_length=32):
+    """Score with ColBERT's own encoding conventions, not a plain batch.
+
+    `encode_queries`/`encode_documents` apply the query and document
+    markers, pad queries with `[MASK]` as query augmentation, and exclude
+    document punctuation from the contraction. A plain tokenizer batch runs
+    fine and scores lower, because it drops the expansion -- but it is not
+    what the checkpoint was trained to receive.
+    """
+    scores, _, _, _ = model.score(
+        model.encode_queries([q for q, _ in pairs], max_length=q_length),
+        model.encode_documents([d for _, d in pairs], max_length=doc_length),
+    )
+    return scores
+
+
+def test_late_interaction_separates_relevant_from_random(late_interaction, collection):
+    assert_separates(
+        score_late_interaction(late_interaction, collection["positive"]),
+        score_late_interaction(late_interaction, collection["negative"]),
+    )
+
+
+def test_late_interaction_score_does_not_grow_with_padding(
+    late_interaction, collection
+):
+    """The transposed-MaxSim regression, on real documents.
+
+    The bug this class was written to fix reduced MaxSim the wrong way round,
+    which made the score grow with the document length whatever the document
+    said. Padding is the cleanest way to vary length while holding content
+    fixed, and real Vaswani abstracts vary enough in length that the padded
+    region differs per document rather than uniformly.
+
+    Equality, not a correlation: masked MaxSim is exactly invariant here.
+    """
+    short = score_late_interaction(late_interaction, collection["positive"], 180)
+    long = score_late_interaction(late_interaction, collection["positive"], 240)
+
+    assert torch.allclose(short, long, atol=1e-4), (
+        f"score moved with padding: {short.tolist()} -> {long.tolist()}"
+    )
+
+
+def test_late_interaction_patching_runs_on_real_data(late_interaction, collection):
+    pairs = collection["positive"][:2]
+
+    def encode(texts, length):
+        enc = late_interaction.tokenizer(
+            texts,
+            return_tensors="pt",
+            padding="max_length",
+            max_length=length,
+            truncation=True,
+        )
+        return {
+            "input_ids": enc.input_ids,
+            "attention_mask": enc.attention_mask,
+        }
+
+    queries = encode([q for q, _ in pairs], 16)
+    documents = encode([d for _, d in pairs], 32)
+    perturbed = encode([f"{q} {d}" for q, d in pairs], 32)
+
+    out, _ = late_interaction.patch(
+        queries, documents, perturbed, patch_type="head_all"
+    )
+
+    assert torch.isfinite(out).all()
+    assert (out != 0).any(), "every head scored exactly zero, so nothing was patched"
+
+
+# --------------------------------------------------------------------------
+# SPLADE
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def splade():
+    return Splade(SPLADE)
+
+
+def score_splade(model, pairs, doc_length=180, q_length=32):
+    queries = model.tokenizer(
+        [q for q, _ in pairs],
+        return_tensors="pt",
+        padding="max_length",
+        max_length=q_length,
+        truncation=True,
+    )
+    docs = model.tokenizer(
+        [d for _, d in pairs],
+        return_tensors="pt",
+        padding="max_length",
+        max_length=doc_length,
+        truncation=True,
+    )
+    scores, _, reps_d, _ = model.score(
+        {"input_ids": queries.input_ids, "attention_mask": queries.attention_mask},
+        {"input_ids": docs.input_ids, "attention_mask": docs.attention_mask},
+    )
+    return scores, reps_d
+
+
+def test_splade_separates_relevant_from_random(splade, collection):
+    positive, _ = score_splade(splade, collection["positive"])
+    negative, _ = score_splade(splade, collection["negative"])
+    assert_separates(positive, negative)
+
+
+def test_splade_score_does_not_depend_on_padding(splade, collection):
+    """Padding positions carry MLM logits, so an unmasked pool would drift."""
+    short, _ = score_splade(splade, collection["positive"], 180)
+    long, _ = score_splade(splade, collection["positive"], 240)
+
+    assert torch.allclose(short, long, atol=1e-3), (
+        f"score moved with padding: {short.tolist()} -> {long.tolist()}"
+    )
+
+
+def test_splade_representations_are_sparse_on_real_documents(splade, collection):
+    """Sparsity is a property of the representation, so count exact zeros.
+
+    Measured on Vaswani rather than asserted from the paper: these are 1970s
+    engineering abstracts, out of domain for an MS MARCO-trained SPLADE, so
+    the density is allowed to be looser than the ~0.3% the checkpoint reaches
+    in domain. A bound of 5% still fails any implementation that has stopped
+    being sparse at all.
+    """
+    _, reps_d = score_splade(splade, collection["positive"])
+    density = (reps_d != 0).float().mean().item()
+
+    assert 0 < density < 0.05, f"document density {density:.2%} is not sparse"
+
+
+def test_splade_patching_runs_on_real_data(splade, collection):
+    pairs = collection["positive"][:2]
+
+    def encode(texts, length):
+        enc = splade.tokenizer(
+            texts,
+            return_tensors="pt",
+            padding="max_length",
+            max_length=length,
+            truncation=True,
+        )
+        return {"input_ids": enc.input_ids, "attention_mask": enc.attention_mask}
+
+    out, _ = splade.patch(
+        encode([q for q, _ in pairs], 16),
+        encode([d for _, d in pairs], 32),
+        encode([f"{q} {d}" for q, d in pairs], 32),
+        patch_type="head_all",
+    )
+
+    assert torch.isfinite(out).all()
+    assert (out != 0).any(), "every head scored exactly zero, so nothing was patched"
+
+
+# --------------------------------------------------------------------------
+# Permutation-valued metrics, on orderings a real ranker produced
+# --------------------------------------------------------------------------
+
+
+def rank_candidates(model, query, documents):
+    """Rank ``documents`` for ``query`` with a cross-encoder, best first."""
+    enc = model.tokenizer(
+        [query] * len(documents),
+        documents,
+        return_tensors="pt",
+        padding="max_length",
+        max_length=200,
+        truncation=True,
+    )
+    scores, _ = model.score(dict(enc))
+    return scores.argsort(descending=True).tolist()
+
+
+@pytest.fixture(scope="module")
+def vaswani_candidates(collection):
+    """One query and ten real candidate documents, two of them judged."""
+    import ir_datasets
+
+    dataset = ir_datasets.load(DATASET)
+    docs = {d.doc_id: d.text for d in dataset.docs_iter()}
+    query_id = collection["query_ids"][0]
+    relevant = collection["relevant"][query_id]
+
+    import ir_datasets as _ir
+
+    queries = {q.query_id: q.text for q in _ir.load(DATASET).queries_iter()}
+    rng = random.Random(SEED)
+    pool = [d for d in sorted(docs) if d not in relevant]
+    chosen = relevant[:2] + rng.sample(pool, 8)
+
+    return queries[query_id], [docs[d] for d in chosen]
+
+
+def test_metrics_measure_a_real_reordering(cross_encoder, vaswani_candidates):
+    """The metrics must register a perturbation that moves a real ranking.
+
+    Stuffing the query into one candidate is a crude but genuine axiomatic
+    perturbation: it should pull that candidate up a lexical cross-encoder's
+    ranking. The point of the assertion is the direction convention -- every
+    metric reports *change*, so an ordering that moved must score above 0,
+    and the identical ordering must score exactly 0.
+    """
+    query, documents = vaswani_candidates
+
+    clean = rank_candidates(cross_encoder, query, documents)
+    stuffed = list(documents)
+    # Stuff the candidate the clean ranking put last, so there is room to move.
+    stuffed[clean[-1]] = f"{documents[clean[-1]]} {query} {query}"
+    patched = rank_candidates(cross_encoder, query, stuffed)
+
+    assert clean != patched, "perturbation did not reorder, so nothing to measure"
+
+    for name in ("kendall", "spearman", "top_k", "first_flip"):
+        metric = (
+            get_rank_metric(name) if name != "top_k" else get_rank_metric(name, k=3)
+        )
+        changed = metric(clean, patched)
+        unchanged = metric(clean, clean)
+
+        assert unchanged == 0.0, f"{name} reported {unchanged} for no change"
+        assert 0.0 <= changed <= 1.0, f"{name} returned {changed}, out of [0, 1]"
+
+    assert get_rank_metric("kendall")(clean, patched) > 0.0, (
+        "the ranking demonstrably moved but kendall reported no change"
+    )
+
+
+def test_parser_reads_a_listwise_ordering_over_real_candidates(vaswani_candidates):
+    """A listwise ranker emits text; it has to survive being read back.
+
+    Uses the real candidate count, because the parser's handling of omitted
+    and out-of-range indices depends on it.
+    """
+    _, documents = vaswani_candidates
+    n = len(documents)
+
+    # RankGPT-style prompts number candidates from 1, which is the parser's
+    # default, and the ordering it returns is 0-indexed into the candidate
+    # list like everything else in mechir. Both conventions are pinned here
+    # because an off-by-one between them would not crash anything -- it would
+    # quietly attribute every effect to the neighbouring document.
+    order = parse_permutation(f"[4] > [2] > [{n}] > [1]", n=n)
+    assert sorted(order) == list(range(n)), "parser dropped or invented candidates"
+    assert order[:4] == [3, 1, n - 1, 0]
+
+    zero_based = parse_permutation(
+        f"[3] > [1] > [{n - 1}] > [0]", n=n, one_indexed=False
+    )
+    assert zero_based[:4] == [3, 1, n - 1, 0]
+
+    # Out of range and duplicated, which real listwise output does constantly.
+    recovered = parse_permutation(f"[1] > [1] > [{n + 50}] > [2]", n=n)
+    assert sorted(recovered) == list(range(n))
+
+    with pytest.raises(PermutationParseError):
+        parse_permutation("I am unable to rank these documents.", n=n)
+
+
+# --------------------------------------------------------------------------
+# RankT5 (opt-in: ~1.7GB checkpoint)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    os.environ.get("MECHIR_RUN_LARGE") != "1",
+    reason="set MECHIR_RUN_LARGE=1 to download the RankT5 checkpoint",
+)
+def test_rankt5_separates_relevant_from_random(collection):
+    from mechir import RankT5
+
+    model = RankT5(RANKT5)
+
+    def score(pairs):
+        texts = [f"Query: {q} Document: {d}" for q, d in pairs]
+        enc = model.tokenizer(
+            texts,
+            return_tensors="pt",
+            padding="max_length",
+            max_length=200,
+            truncation=True,
+        )
+        scores, _ = model.score(
+            {"input_ids": enc.input_ids, "attention_mask": enc.attention_mask}
+        )
+        return scores
+
+    assert_separates(score(collection["positive"]), score(collection["negative"]))
+
+
+@pytest.mark.skipif(
+    os.environ.get("MECHIR_RUN_LARGE") != "1",
+    reason="set MECHIR_RUN_LARGE=1 to download the RankT5 checkpoint",
+)
+def test_rankt5_patching_uses_the_encoder_stack(collection):
+    """RankT5 inherits MonoT5's encoder-stack hook naming, on real data.
+
+    The same gap that broke MonoT5 patching would break RankT5 identically,
+    because both are encoder-decoder models whose stacks are not named
+    `blocks.{layer}`. RankT5 overrides no hook naming at all, so this asserts
+    the inherited strategy really resolves.
+    """
+    from mechir import RankT5
+
+    model = RankT5(RANKT5)
+    query, document = collection["positive"][0]
+
+    def encode(text):
+        enc = model.tokenizer(
+            [text],
+            return_tensors="pt",
+            padding="max_length",
+            max_length=128,
+            truncation=True,
+        )
+        return {"input_ids": enc.input_ids, "attention_mask": enc.attention_mask}
+
+    clean = encode(f"Query: {query} Document: {document}")
+    perturbed = encode(f"Query: {query} Document: {query} {document}")
+    assert not torch.allclose(model.score(clean)[0], model.score(perturbed)[0]), (
+        "perturbation did not move the score, so there is nothing to patch"
+    )
+
+    result = model.patch(clean, perturbed, patch_type="head_all")
+
+    assert result.shape == (model._model.cfg.n_layers, model._model.cfg.n_heads)
+    assert torch.isfinite(result).all()
+    assert (result != 0).any()
+
+
+# --------------------------------------------------------------------------
+# Hooked generation turn, over real retrieved context
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def reader():
+    from transformer_lens.model_bridge import TransformerBridge
+
+    return TransformerBridge.boot_transformers(READER, device="cpu")
+
+
+@pytest.fixture(scope="module")
+def vaswani_context(reader, vaswani_candidates):
+    """A reader prompt built from real Vaswani abstracts."""
+    from mechir.rag import ContextBuilder
+
+    query, documents = vaswani_candidates
+    builder = ContextBuilder(reader.tokenizer, max_document_tokens=48)
+    # Four documents keeps the prompt inside a small reader's context window
+    # while still giving the attribution metrics more than one span to choose
+    # between.
+    return builder.build(query, documents[:4], list(range(4)), answer=None)
+
+
+def test_rollout_generates_a_turn_over_retrieved_documents(reader, vaswani_context):
+    from mechir.rag import generate_turn
+
+    turn = generate_turn(reader, vaswani_context, max_new_tokens=8)
+
+    assert turn.span.start == vaswani_context.length
+    assert len(turn) <= 8
+    assert torch.equal(turn.generated_ids, turn.token_ids)
+    # The prompt must survive as a strict prefix, or the document spans the
+    # context carries no longer index the sequence they describe.
+    assert torch.equal(
+        turn.input_ids[0, : vaswani_context.length],
+        vaswani_context.input_ids[0],
+    )
+    assert turn.cache is not None
+    assert turn.cache["blocks.0.hook_resid_post"].shape[1] == vaswani_context.length
+
+
+def test_rollout_is_deterministic_and_patchable_on_real_context(
+    reader, vaswani_context
+):
+    """Two greedy rollouts must agree, and a patch must be able to move one.
+
+    This is the property the whole primitive exists for: without it, a
+    difference between a clean and a patched rollout cannot be attributed to
+    the patch. Zeroing the whole residual stream at layer 0 is a
+    deliberately brutal intervention -- a subtle one is not guaranteed to
+    change a greedy argmax over only a few tokens, which would make the
+    assertion flaky for reasons that say nothing about correctness.
+    """
+    from mechir.rag import generate_turn
+
+    baseline = generate_turn(reader, vaswani_context, max_new_tokens=6)
+    repeat = generate_turn(reader, vaswani_context, max_new_tokens=6)
+
+    assert baseline.divergence(repeat) is None, "greedy decoding was not reproducible"
+
+    def zero_resid(activation, hook):
+        return torch.zeros_like(activation)
+
+    patched = generate_turn(
+        reader,
+        vaswani_context,
+        max_new_tokens=6,
+        fwd_hooks=[("blocks.0.hook_resid_post", zero_resid)],
+    )
+
+    assert patched.divergence(baseline) is not None, (
+        "zeroing the layer-0 residual stream did not change the generated turn"
+    )
+
+
+def test_generated_turn_scores_through_the_existing_reader_metrics(
+    reader, vaswani_context
+):
+    """`as_context()` must make a generated turn readable by the metrics."""
+    from mechir.rag import answer_logprob, attention_to_documents, generate_turn
+
+    turn = generate_turn(reader, vaswani_context, max_new_tokens=6)
+    scored = turn.as_context()
+
+    assert scored.answer_start == turn.span.start
+
+    logprob = answer_logprob(reader, scored)
+    assert torch.isfinite(torch.as_tensor(logprob)).all()
+
+    attention = attention_to_documents(reader, scored)
+    assert set(attention) == {0, 1, 2, 3}
+    assert all(value >= 0 for value in attention.values())

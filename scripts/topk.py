@@ -2,10 +2,11 @@
 #
 #     pip install "mechir[examples]"   # from a checkout: uv sync --extra examples
 import os
-from fire import Fire
+
 import ir_datasets as irds
 import pandas as pd
 import pyterrier as pt
+from fire import Fire
 
 if not pt.java.started():
     pt.java.init()

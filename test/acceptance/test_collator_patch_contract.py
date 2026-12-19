@@ -14,7 +14,7 @@ from mechir import Cat, Dot
 from mechir.data import CatDataCollator, DotDataCollator, MechIRDataset
 from mechir.perturb import perturbation
 
-BI_ENCODER = "sebastian-hofstaetter/distilbert-dot-tas_b-b256-msmarco"
+BI_ENCODER = "sentence-transformers/msmarco-bert-base-dot-v5"
 CROSS_ENCODER = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 

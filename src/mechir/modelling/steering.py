@@ -36,7 +36,7 @@ from typing import Any, Callable, List, Mapping, MutableMapping
 import torch
 from torch import nn
 
-from transformer_lens.hook_points import HookedRootModule
+from mechir.modelling._tl_compat import HookedRootModule
 
 
 @dataclass

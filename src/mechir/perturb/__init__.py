@@ -1,16 +1,16 @@
 # __init__.py
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
-from ..util import is_ir_axioms_availible
 from functools import wraps
-from transformers.utils import _LazyModule, OptionalDependencyNotAvailable
+from typing import TYPE_CHECKING
+
+from transformers.utils import OptionalDependencyNotAvailable, _LazyModule
+
+from ..util import is_ir_axioms_availible
 
 
 class AbstractPerturbation(ABC):
-    """
-    Generic class for perturbations. Subclasses should implement the apply method.
-    """
+    """Generic class for perturbations. Subclasses should implement the apply method."""
 
     @abstractmethod
     def apply(self, document: str, query: str) -> str:
@@ -21,9 +21,7 @@ class AbstractPerturbation(ABC):
 
 
 class IdentityPerturbation(AbstractPerturbation):
-    """
-    A perturbation that does nothing. Useful for testing.
-    """
+    """A perturbation that does nothing. Useful for testing."""
 
     def apply(self, document: str, query: str = None) -> str:
         return document
@@ -62,8 +60,8 @@ try:
 except OptionalDependencyNotAvailable:
     pass
 else:
-    from .index import __all__ as _index_all
     from .axiom import __all__ as _axiom_all
+    from .index import __all__ as _index_all
 
     _import_structure["index"] = _index_all
     _import_structure["axiom"] = _axiom_all
@@ -73,10 +71,10 @@ if TYPE_CHECKING:
         if not is_ir_axioms_availible():
             raise OptionalDependencyNotAvailable()
     except OptionalDependencyNotAvailable:
-        raise OptionalDependencyNotAvailable()
+        raise
     else:
-        from .index import *
         from .axiom import *
+        from .index import *
 else:
     import sys
 

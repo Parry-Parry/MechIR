@@ -6,7 +6,7 @@ This library exists to make encoders first-class citizens in Mechanistic Interpr
 
 We have done our best to support many of the features present in [transformer_lens](https://github.com/TransformerLensOrg/TransformerLens/tree/main). Additionally, we provide extensive functionality for activation patching (more details in our demo!).
 
-We have not released any SAEs. `mechir.modelling.sae.SAEMixin` lets you attach an existing [sae_lens](https://github.com/jbloomAus/SAELens) 6 SAE to a `Dot`, `Cat`, `MonoT5` or `GenerativeRanker` model and run with it hooked in, but that path is currently untested — treat it as experimental.
+We have not released any SAEs, and there is no SAE support in the package. `SAEMixin` was removed in 0.3.0: it was untested, and `sae_lens` pins `transformer-lens<4.0.0`, which blocked the TransformerLens 4 upgrade for the whole package. See [docs/upgrading.md](docs/upgrading.md).
 
 
 Heavily inspired by the paper **Axiomatic Causal Interventions for Reverse Engineering Relevance Computation in Neural Retrieval Models** by Catherine Chen, Jack Merullo, and Carsten Eickhoff (Brown University, University of Tübingen), their original code can be found [here](https://github.com/catherineschen/axiomatic-ir-interventions/tree/main)
@@ -42,6 +42,20 @@ Plotting dependencies are an extra as of 0.2.0. `mechir.plotting` imports
 them lazily, so a missing one raises an error naming the extra rather than a
 bare `ModuleNotFoundError`.
 
+### Reproducing the ECIR 2025 paper (TAS-B)
+
+The paper used TAS-B, a DistilBERT model that TransformerLens 4 cannot load.
+The TransformerLens 2 version of this package is kept on the `legacy/tl2`
+branch for that purpose, with a script that reruns the paper's head patching
+and compares it with the released maps:
+
+```
+git clone -b legacy/tl2 https://github.com/Parry-Parry/MechIR.git
+cd MechIR
+uv sync
+uv run python scripts/reproduce_tasb.py TFC1 out/
+```
+
 ## Usage
 
 ### Models 
@@ -52,18 +66,27 @@ Currently we support common bi- and cross-encoder models for neural retrieval. T
 * Cat: A cross-encoder with joint query-document encoding and a classification head
 * MonoT5: An encoder-decoder cross-encoder scored by contrasting `true`/`false` token logits
 * GenerativeRanker: A decoder-backbone reranker scored by contrasting two label-token logits, e.g. Qwen3-Reranker
+* LateInteraction: A ColBERT-style ranker scored by MaxSim over token embeddings
+* Splade: A learned sparse ranker over the vocabulary
 
-Encoder backbones (BERT, DistilBERT, ELECTRA) and decoder backbones
+Encoder backbones (ModernBERT, BERT, RoBERTa) and decoder backbones
 (Qwen2/Qwen3, Llama, Mistral) are both supported; `Dot` picks the right one
-from the checkpoint's architecture. Decoder bi-encoders such as
-Qwen3-Embedding use `pooling_type="last"`.
+from the checkpoint's architecture. Good current starting points:
 
-To load a model, for example TAS-B, you can use the following code:
+Class | Checkpoint
+--- | ---
+`Dot` | `Alibaba-NLP/gte-modernbert-base`
+`Dot(..., pooling_type="last")` | `Qwen/Qwen3-Embedding-0.6B`
+`Cat` | `Alibaba-NLP/gte-reranker-modernbert-base`
+`LateInteraction` | `lightonai/GTE-ModernColBERT-v1`
+`GenerativeRanker` | `Qwen/Qwen3-Reranker-0.6B`
+
+To load a model you can use the following code:
 
 ```python
 from mechir import Dot
 
-model = Dot('sebastian-hofstaetter/distilbert-dot-tas_b-b256-msmarco')
+model = Dot('Alibaba-NLP/gte-modernbert-base')
 ```
 
 ### Datasets and Perturbations 

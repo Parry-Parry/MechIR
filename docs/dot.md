@@ -8,17 +8,18 @@ scored by a dot product of their pooled representations. Source:
 from mechir import Dot
 
 model = Dot(
-    "sebastian-hofstaetter/distilbert-dot-tas_b-b256-msmarco",
+    "Alibaba-NLP/gte-modernbert-base",
     pooling_type="cls",     # "cls" | "mean" | "last"
     tokenizer=None,         # defaults to AutoTokenizer for the checkpoint
     return_cache=False,
 )
 ```
 
-Encoder checkpoints (BERT, DistilBERT, ELECTRA) and decoder checkpoints
+Encoder checkpoints (ModernBERT, BERT, RoBERTa) and decoder checkpoints
 (Qwen2/Qwen3, Llama, Mistral, ...) are both accepted; the backbone is chosen
 from the checkpoint's declared architecture. Decoder bi-encoders such as
-Qwen3-Embedding want `pooling_type="last"`.
+Qwen3-Embedding want `pooling_type="last"`. DistilBERT checkpoints such as TAS-B
+need the `legacy/tl2` branch; see [upgrading](upgrading.md).
 
 Pair it with `mechir.data.DotDataCollator`, which emits
 `{"queries", "documents", "perturbed_documents"}`.

@@ -23,9 +23,8 @@ from typing import Callable, Dict, Iterator, List, Tuple
 
 import torch
 from jaxtyping import Float
-from transformer_lens.ActivationCache import ActivationCache
-from transformer_lens.hook_points import HookPoint
 
+from mechir.modelling._tl_compat import ActivationCache, HookPoint
 from mechir.modelling.hook_names import BLOCK_HOOK_NAMES, HookNameStrategy
 from mechir.util import linear_rank_function
 
@@ -78,20 +77,39 @@ class PatchedMixin(ABC):
     def _patch_score(self, patched_output: torch.Tensor, **context) -> torch.Tensor:
         """Reduce one patched forward pass to a score per batch item.
 
-        The default is the identity, which suits every ranker whose
-        ``forward`` already returns a score. ``Dot`` returns document
-        embeddings instead and overrides this to contract them against the
-        query embeddings handed through ``context``.
-
-        Parameters
-        ----------
-        patched_output: torch.Tensor
-            Whatever ``forward`` returned under the patching hooks.
-        **context
-            Surplus keyword arguments from the patching call, carrying
-            whatever the ranker family needs to score with.
+        Identity by default, which suits any ranker whose ``forward``
+        already returns a score. ``Dot`` returns document embeddings and
+        overrides this to contract them against the query embeddings in
+        ``context``.
         """
         return patched_output
+
+    # -- shared patch() preamble -------------------------------------------
+
+    def _patch_func(self, patch_type: str) -> Callable:
+        try:
+            return self._patch_funcs[patch_type]
+        except KeyError:
+            raise ValueError(
+                f"unknown patch_type {patch_type!r}; expected one of "
+                f"{sorted(self._patch_funcs)}"
+            ) from None
+
+    @staticmethod
+    def _require_perturbed(primary, alias, primary_name: str, alias_name: str):
+        """Accept either the explicit keyword or the one the collator emits.
+
+        The collators emit ``perturbed_documents`` / ``perturbed_sequences``
+        while ``patch`` names the parameter ``*_p``, so ``model.patch(**batch)``
+        raises TypeError unless both are accepted.
+        """
+        resolved = primary if primary is not None else alias
+        if resolved is None:
+            raise TypeError(
+                f"patch() needs {primary_name} (or {alias_name}, the key the "
+                f"collator emits)"
+            )
+        return resolved
 
     # -- the patching drivers ----------------------------------------------
 
@@ -251,22 +269,23 @@ class PatchedMixin(ABC):
         seq_len = batch["input_ids"].shape[1]
 
         for component_idx, component in enumerate(HEAD_COMPONENTS):
-            patch_fn = (
-                self._patch_head_vector_by_pos_pattern
-                if component == "pattern"
-                else self._patch_head_vector_by_pos
-            )
             for head_idx, (layer, head) in enumerate(layer_head_list):
                 for position in range(seq_len):
-                    hook_fn = partial(
-                        patch_fn,
-                        pos=position,
-                        head_index=head,
-                        clean_cache=clean_cache,
-                    )
+                    if component == "pattern":
+                        hooks = self._pattern_patch_hooks(
+                            layer, head, position, clean_cache
+                        )
+                    else:
+                        hook_fn = partial(
+                            self._patch_head_vector_by_pos,
+                            pos=position,
+                            head_index=head,
+                            clean_cache=clean_cache,
+                        )
+                        hooks = [(self._hook_names(component, layer), hook_fn)]
                     yield (
                         (component_idx, head_idx, position),
-                        self._run_patched(batch, component, layer, hook_fn),
+                        self._run_with_fwd_hooks(batch, hooks),
                     )
 
     # -- running one corrupted forward pass --------------------------------
@@ -279,11 +298,19 @@ class PatchedMixin(ABC):
         hook_fn: Callable,
     ) -> torch.Tensor:
         """Run ``forward`` on ``batch`` with ``hook_fn`` on one hook point."""
+        return self._run_with_fwd_hooks(
+            batch, [(self._hook_names(component, layer), hook_fn)]
+        )
+
+    def _run_with_fwd_hooks(
+        self, batch: Dict[str, torch.Tensor], fwd_hooks: List[Tuple[str, Callable]]
+    ) -> torch.Tensor:
+        """Run ``forward`` on ``batch`` with several hooks installed."""
         return self.run_with_hooks(
             batch["input_ids"],
             attention_mask=batch["attention_mask"],
             **self._extra_forward_kwargs(batch),
-            fwd_hooks=[(self._hook_names(component, layer), hook_fn)],
+            fwd_hooks=fwd_hooks,
         )
 
     def _extra_forward_kwargs(self, batch: dict) -> dict:
@@ -347,19 +374,37 @@ class PatchedMixin(ABC):
         ]
         return corrupted_head_vector
 
-    def _patch_head_vector_by_pos_pattern(
-        self,
-        corrupted_activation: Float[torch.Tensor, "batch pos head_index pos_q pos_k"],
-        hook: HookPoint,
-        pos: int,
-        head_index: int,
-        clean_cache: ActivationCache,
-    ) -> Float[torch.Tensor, "batch pos head_index d_head"]:
-        """Patch one head's attention pattern at one query position."""
-        corrupted_activation[:, head_index, pos, :] = clean_cache[hook.name][
-            :, head_index, pos, :
+    def _pattern_patch_hooks(
+        self, layer: int, head_index: int, pos: int, clean_cache: ActivationCache
+    ) -> List[Tuple[str, Callable]]:
+        """Hooks that patch one head's attention pattern at one query position.
+
+        The edit is applied to the head's output, as the clean pattern times
+        the corrupted run's own values, rather than to ``hook_pattern``. The
+        two are equal by definition of attention, but where the bridge
+        delegates to HuggingFace's attention (BERT, T5) ``hook_pattern`` fires
+        after the pattern has been used, and edits to it are discarded.
+        """
+        pattern = clean_cache[self._hook_names("pattern", layer)][:, head_index, pos]
+        captured = {}
+
+        def capture_values(values, hook):
+            captured["values"] = values
+            return values
+
+        def write_output(z, hook):
+            values = captured["values"]
+            # Grouped-query attention shares one value head between several.
+            value_head = head_index * values.shape[2] // self._model.cfg.n_heads
+            z[:, pos, head_index] = torch.einsum(
+                "bk,bkd->bd", pattern.to(z.dtype), values[:, :, value_head]
+            )
+            return z
+
+        return [
+            (self._hook_names("v", layer), capture_values),
+            (self._hook_names("z", layer), write_output),
         ]
-        return corrupted_activation
 
     def _patch_head_vector_by_pos(
         self,

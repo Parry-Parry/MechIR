@@ -67,16 +67,32 @@ def hf_scores(tokenizer):
         return hf(**enc).logits[:, 0]
 
 
-def test_loads_real_cross_encoder(cat_model):
-    """Regression: classifier.W was transposed, so loading raised
-    `size mismatch for classifier.W: copying a param with shape [1, 384] ...
-    the shape in current model is [384, 1]`."""
-    assert cat_model._model.classifier.W.shape[0] == cat_model._model.cfg.d_model
+def test_classifier_head_is_wired_to_the_encoder(cat_model):
+    """The head the bridge drops has to be taken from the checkpoint.
+
+    Was a regression test for a transposed `classifier.W` under mechir's
+    own weight conversion. That conversion is gone -- the head is now the
+    HuggingFace `nn.Linear` -- so what is left to check is that it is the
+    right shape to consume the encoder's output. `nn.Linear` stores
+    (out, in), so the input width is shape[1].
+    """
+    assert cat_model._classifier.weight.shape[1] == cat_model._model.cfg.d_model
 
 
 def test_pooler_weights_are_loaded(cat_model):
-    """Regression: the pooler was instantiated but never converted."""
-    assert cat_model._model.pooler.W.abs().sum() > 0
+    """Regression: the pooler was instantiated but never populated.
+
+    The bridge drops it along with the classifier, so a silently zero or
+    randomly initialised pooler would produce plausible-looking scores
+    that are not the checkpoint's.
+    """
+    reference = AutoModelForSequenceClassification.from_pretrained(MODEL).eval()
+    assert cat_model._pooler is not None
+    assert cat_model._pooler.dense.weight.abs().sum() > 0
+    assert torch.allclose(
+        cat_model._pooler.dense.weight.cpu(),
+        reference.bert.pooler.dense.weight.cpu(),
+    )
 
 
 def test_scores_match_huggingface(cat_model, tokenizer, hf_scores):

@@ -7,10 +7,10 @@ actually depends on.
 
 import pytest
 import torch
-from transformer_lens import HookedTransformer
+from transformer_lens.model_bridge import TransformerBridge
 
 from mechir import Cat
-from mechir.pipeline import (
+from mechir.rag import (
     HardPermutation,
     Pipeline,
     ablated_metric,
@@ -39,7 +39,7 @@ ANSWER = "Paris"
 
 @pytest.fixture(scope="module")
 def reader():
-    return HookedTransformer.from_pretrained(READER, device="cpu")
+    return TransformerBridge.boot_transformers(READER, device="cpu")
 
 
 @pytest.fixture(scope="module")
@@ -80,7 +80,7 @@ def test_renormalised_attention_still_sums_to_one(reader, context):
     keys = torch.arange(span.start, span.end)
     name = "blocks.0.attn.hook_pattern"
 
-    from mechir.pipeline.ablation import _mask_keys_hook
+    from mechir.rag.ablation import _mask_keys_hook
 
     captured = {}
 

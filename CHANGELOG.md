@@ -1,5 +1,190 @@
 # Changelog
 
+## 0.5.0
+
+### Current embedding models
+
+* **ModernBERT encoders** work in `Dot`, `Cat` and `LateInteraction`.
+  TransformerLens has no adapter for them, so `mechir.modelling.modernbert`
+  supplies one. Per-head hooks, sliding-window attention and pattern edits all
+  work.
+* **`LateInteraction` reads PyLate checkpoints**: the separate projection, and
+  the markers, lengths and query-expansion setting they publish.
+  `encode_queries` and `encode_documents` now default to the lengths the
+  checkpoint was trained at; ColBERTv2's are unchanged.
+* The documentation and integration suite use `gte-modernbert-base`,
+  `gte-reranker-modernbert-base` and `GTE-ModernColBERT-v1`. They reproduce
+  HuggingFace and PyLate.
+* Requires TransformerLens 4.5.
+
+### Fixed: results from 0.4.0 that need rerunning
+
+* `Dot` and `LateInteraction` on decoder checkpoints (Qwen3-Embedding) skipped
+  the final norm and returned wrong embeddings.
+* `Dot` on Qwen3-Embedding also lost the final `<|endoftext|>` token, the one it
+  pools, because TransformerLens alters the tokenizer it loads. `Dot` and `Cat`
+  now use the checkpoint's own.
+* The `pattern` plane of `head_by_pos` was always zero on BERT and T5 models.
+* `LateInteraction.patch` scored patched runs with the attention mask and their
+  baselines with the scoring mask, so punctuation counted in only one of them.
+
+### Fixed
+
+* `Splade`, `MonoT5`, `RankT5`, `LateInteraction` and `GenerativeRanker` move
+  their inputs to the model's device, as `Dot` and `Cat` already did.
+* `mechir.rag` ablations raise on readers whose attention patterns cannot be
+  edited (GPT-Neo, for one) instead of reporting an effect of zero.
+* The `axiomatic` extra no longer resolves to a `pyarrow` that cannot be
+  imported.
+
+### Reproducing TAS-B
+
+The `legacy/tl2` branch keeps the TransformerLens 2 version, with a script that
+reruns the ECIR 2025 head patching.
+
+## 0.4.0
+
+### Migrated to TransformerLens 4
+
+**Breaking.** `transformer_lens>=4.3,<5` and `transformers>=5.9,<6`; the
+`numpy<2` and `pyarrow<21` caps are dropped. These move together — 4.x
+requires transformers 5 and 2.x forbids it, so there is no intermediate
+state.
+
+Every ranker family now wraps a `TransformerBridge`. The vendored
+`HookedEncoder`/`HookedEncoderDecoder` implementations and
+`modelling/architectures/` are removed: upstream covers BERT and T5
+directly. `mechir.modelling.bridge` replaces them with `BridgeHookMixin`
+(delegates the hook surface to the bridge) and `BridgeBackbone` (encoder
+body plus a `head` seam for the task head the bridge drops). Hook names
+are unchanged, so `patch_type` values, `layer_head_list` and patch-map
+shapes are all the same.
+
+**Interpretability results do not change.** Same checkpoints and inputs,
+head patching over every head, old implementation against new: `Cat` 72
+heads agree to 1.04e-05 with an identical ranking; `Dot` 144 heads agree
+to 1.22e-04 with an identical top 10. The 13 heads that reorder move at
+most two places, and the score gap between any reordered pair is smaller
+than the difference between the two stacks — tie-breaking, not
+disagreement. `test/acceptance/test_tl4_matches_tl2_baseline.py` pins this
+against activations frozen on 2.17 before the old path was deleted.
+
+### Removed: DistilBERT and ELECTRA support
+
+**Breaking.** The TransformerLens 4.3 bridge ships no adapter for either
+architecture, so those checkpoints cannot be booted. This is upstream
+coverage rather than something mechir can work around.
+
+`Dot` is unaffected as a family — it works on BERT bi-encoders — but a
+DistilBERT checkpoint such as `sebastian-hofstaetter/distilbert-dot-tas_b`
+now fails to load. The Vaswani integration row moved to
+`sentence-transformers/msmarco-bert-base-dot-v5` accordingly. See
+`docs/upgrading.md` for what reversing this would take.
+
+## 0.3.0
+
+### Removed: `SAEMixin` and the `sae_lens` dependency
+
+**Breaking.** `mechir.SAEMixin`, `mechir.modelling.SAEMixin` and
+`mechir.modelling.sae` are gone, and `Dot`, `Cat`, `MonoT5` and
+`GenerativeRanker` no longer inherit from the mixin. Nothing else in the
+public API changes.
+
+`sae_lens` declares `transformer-lens<4.0.0`, so while it was a hard
+dependency, TransformerLens 4 could not be installed alongside it at all.
+Removing it was a precondition for evaluating that upgrade. It also cost more
+than it provided: the mixin had no tests, no SAEs have ever been released
+here, nothing in the package called any of its methods, and TransformerLens 4
+has dropped `HookedSAETransformer`, `HookedSAE` and `HookedSAEConfig`
+entirely, so there was no supported upstream to port it to.
+
+### Renamed: `mechir.pipeline` is now `mechir.rag`
+
+**Breaking.** Every import moves: `mechir.pipeline` -> `mechir.rag`,
+`mechir.pipeline.ablation` -> `mechir.rag.ablation`, and so on. The module
+shipped under the old name in 0.2.0, so anything written against that
+release needs the import changed. Nothing else about those APIs moves.
+
+The name was wrong: the package already has a `Pipeline` class inside the
+module, so `mechir.pipeline.Pipeline` read as though the module existed to
+hold one class. `rag` says what the module is for -- ranker-and-reader
+interpretability -- and leaves `Pipeline` free to be the thing you
+instantiate.
+
+### New in `mechir.rag`
+
+* **Multi-hop decomposition** (`hop_effects`, `classify_interaction`,
+  `subset_effects`). Leave-one-out scores each document with the others
+  still present, which cannot distinguish a chained pair from a redundant
+  one. These measure the interaction -- `joint - sum(marginals)` -- which
+  separates them. `hop_effects` takes an injectable `ablate`, because the
+  default attention-masking ablation is biased: it renormalises the removed
+  attention onto the remaining spans, so ablating evidence-free documents
+  still moves the answer. `ablation.make_resample_ablation` supplies an
+  unbiased alternative.
+* **A differentiable boundary** (`soft_topk_gates`, `gated_metric`,
+  `document_gradients`). Top-k selection is discrete, so gradients stop at
+  the ranker/reader boundary and a ranker head only registers if it
+  reorders documents -- on real TREC DL pools roughly 40% of queries yield
+  no rank flip at all and therefore no signal. Gating document spans
+  continuously lets gradients cross. At gate 0 it reproduces the hard
+  ablation exactly and at gate 1 the unablated metric.
+* **Label-free attribution** (`answer_free_divergence`,
+  `next_token_distribution`). `answer_logprob` needs the gold answer, so
+  nothing built on it can run before the answer is known. These measure how
+  much a document changed what the reader would say instead.
+* **Rollout** (`generate_turn`, `generate_chain`, `Turn`) for hooked
+  multi-turn generation.
+
+### New: `load_musique`
+
+`mechir.data.load_musique`, same shape as `load_hotpotqa`. HotpotQA permits
+single-hop shortcuts, which matters because the multi-hop measures above
+exist to detect exactly that; MuSiQue composes its questions so no step is
+answerable without the previous one. Capped at ten documents with the
+supporting paragraphs kept and distractors sampled down, seeded, and
+restored to their original order so position is not confounded with
+relevance.
+
+### New: device and dtype resolution
+
+`mechir.util.resolve_device` and `resolve_dtype`, honouring `MECHIR_DEVICE`
+and `MECHIR_DTYPE`. Experiments previously hardcoded CPU. Half precision is
+recorded as unsafe for small effects: against a float32 run of pythia-1.4b
+it moves per-question results on 11 of 199 questions and carries roughly
+0.04 nats of noise.
+
+### Fixed
+
+* `patch()` is no longer copy-pasted across six ranker families. The shared
+  preamble moves to `PatchedMixin`, and `patch_type` validation raises
+  `ValueError` rather than asserting -- under `python -O` the assertion was
+  stripped and a misspelled `patch_type` became a `KeyError` deep in
+  dispatch.
+* `IndexPerturbation`'s per-term lookups were quadratic in document length
+  and its `lru_cache` decorators held `self`, so an index holding a whole
+  lexicon was never collected.
+* ColBERT scoring, and the `linear_rank_function` NaN that poisoned whole
+  patch maps.
+
+### The TransformerLens pin stays, and now says why
+
+`docs/upgrading.md` records the result of actually booting the ranker
+checkpoints against TransformerLens 4.2 rather than reading its release notes.
+
+Removing `sae_lens` was necessary and not sufficient: 4.2's
+`TransformerBridge` loads `MonoT5` but cannot load either of the other two
+ranker families. A `BertForSequenceClassification` cross-encoder fails looking
+for an MLM `cls` head, and DistilBERT is not a supported architecture at all —
+nor is ELECTRA. That is the same gap `modelling/architectures/` was written to
+fill, so porting would mean rewriting that directory against a new API rather
+than deleting it, while also forcing transformers 5.
+
+The cheap half does port: every component mechir patches resolves to a hook
+name that exists on the 4.2 bridge, and `get_act_name` keeps its semantics and
+only changes module. The page records the measured hook-name table and the one
+stack-naming change T5 needs, so the next attempt starts from facts.
+
 ## 0.2.0
 
 ### MonoT5 patching works
@@ -88,6 +273,8 @@ than by directory so `make test`, the Docker image and CI cannot drift apart.
 
 ### New: `mechir.pipeline`, behind the `rag` extra
 
+(Renamed to `mechir.rag` in 0.3.0.)
+
 Ranker-and-reader interpretability: holds both with hooks on each side, so an
 intervention on one can be measured on the other, with the metric read off
 the reader's generation rather than the ranker's score.
@@ -109,13 +296,13 @@ the API will change.
   `benchmarks`  TREC DL 2019/2020 and HotpotQA as labelled candidate sets
                 (in `mechir.data`)
 
-`docs/research-notes.md` records what has been measured and four ways to
-produce a result here that looks like a finding and is not -- attention
-anti-correlated with causation, attention mass confounded by span length and
-recency, ablation style changing per-document conclusions, and a
-piecewise-constant ranker/reader boundary where ~40% of real TREC DL queries
-yield no signal. Everything there is preliminary: 25 questions, small
-readers, no error bars.
+Four ways to produce a result with this module that looks like a finding
+and is not, each documented where the relevant code lives: attention
+anti-correlated with causation, attention mass confounded by span length
+and recency, ablation style changing per-document conclusions, and a
+piecewise-constant ranker/reader boundary on which a large share of real
+TREC DL queries yield no signal at all. Read the docstrings before
+trusting a number out of here.
 
 ### Plotting is an extra
 

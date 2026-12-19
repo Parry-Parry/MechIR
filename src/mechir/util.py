@@ -1,22 +1,58 @@
+import os
+from typing import Optional
+
 import torch
 from torch import Tensor
 
 
-def batched_dot_product(a: Tensor, b: Tensor):
-    """
-    Calculating the dot product between two tensors a and b.
+def resolve_device(preference: Optional[str] = None) -> str:
+    """Pick the accelerator to run on, preferring CUDA, then Apple MPS, then CPU.
 
-    Parameters
-    ----------
-    a: torch.Tensor
-        size: batch_size x vector_dim
-    b: torch.Tensor
-        size: batch_size x vector_dim
-    Returns
-    -------
-    torch.Tensor: size of (batch_size)
-        dot product
+    Notes
+    -----
+    On Apple silicon MPS shares the machine's unified memory with everything
+    else, so it buys speed, not headroom. Two large readers resident at once
+    will still exhaust RAM -- run them one at a time.
     """
+    choice = preference or os.environ.get("MECHIR_DEVICE")
+    if choice:
+        return choice
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def resolve_dtype(preference: Optional[str] = None):
+    """Pick the weight dtype to load a reader in, defaulting to float32.
+
+    Notes
+    -----
+    Half precision halves the weight footprint, which is what makes the
+    larger readers fit, and for the Pythia suite it is the training
+    precision rather than a quantisation step. It is not free here: these
+    experiments read *differences* between log probabilities, and float16
+    carries roughly three decimal digits, so an effect of order 0.01 nats
+    on a log probability of order 10 is at the precision floor. Check any
+    near-zero quantity against a float32 run before believing it.
+    """
+    names = {
+        "float32": torch.float32,
+        "fp32": torch.float32,
+        "float16": torch.float16,
+        "fp16": torch.float16,
+        "bfloat16": torch.bfloat16,
+        "bf16": torch.bfloat16,
+    }
+    choice = (preference or os.environ.get("MECHIR_DTYPE") or "float32").lower()
+    if choice not in names:
+        raise ValueError(f"Unknown dtype {choice!r}; expected one of {sorted(names)}")
+    return names[choice]
+
+
+def batched_dot_product(a: Tensor, b: Tensor):
+    """Calculating the dot product between two tensors a and b."""
     return (a * b).sum(dim=-1)
 
 
@@ -30,23 +66,6 @@ def linear_rank_function(
 
     Returns 0 where the component recovers none of the perturbation's effect
     and 1 where it recovers all of it.
-
-    Parameters
-    ----------
-    patch_score: torch.Tensor
-        Score with the component patched in from the clean run.
-    score: torch.Tensor
-        Score on the unperturbed input.
-    score_p: torch.Tensor
-        Score on the perturbed input.
-    eps: float
-        Magnitude below which ``score_p - score`` counts as no change.
-
-    Returns
-    -------
-    torch.Tensor
-        Same shape as the inputs. Entries where the perturbation did not move
-        the score are 0 rather than NaN -- see Notes.
 
     Notes
     -----
@@ -71,6 +90,7 @@ def linear_rank_function(
 
 def seed_everything(seed=42):
     import random
+
     import numpy as np
     import torch
 
@@ -118,22 +138,9 @@ def is_sae_lens_availible():
 
 
 def load_json(file: str):
-    import json
     import gzip
+    import json
 
-    """
-    Load a JSON or JSONL (optionally compressed with gzip) file.
-
-    Parameters:
-    file (str): The path to the file to load.
-
-    Returns:
-    dict or list: The loaded JSON content. Returns a list for JSONL files, 
-                  and a dict for JSON files.
-
-    Raises:
-    ValueError: If the file extension is not recognized.
-    """
     if file.endswith(".json"):
         with open(file, "r") as f:
             return json.load(f)
@@ -151,8 +158,8 @@ def load_json(file: str):
 
 
 def save_json(data, file: str):
-    import json
     import gzip
+    import json
 
     """
     Save data to a JSON or JSONL file (optionally compressed with gzip).

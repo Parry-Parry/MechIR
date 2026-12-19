@@ -5,7 +5,10 @@ reader-side metrics -- a gold answer. These loaders produce exactly that,
 plus per-document relevance labels so a causal measure can be scored
 against ground truth rather than only inspected.
 
-Two benchmarks, chosen because they cover the two halves of the pipeline:
+Three benchmarks. TREC DL covers the ranker side; HotpotQA and MuSiQue
+cover the reader side, and the pair of them is deliberate -- HotpotQA
+permits single-hop shortcuts that MuSiQue is built to exclude, so running
+both separates a finding about the reader from one about the dataset.
 
 TREC Deep Learning 2019/2020 has graded judgements (0-3) over MS MARCO
 passages and no answers, so it serves ranker-side work. Note the corpus is
@@ -35,16 +38,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class RagExample:
-    """One query with a fixed, labelled candidate set.
-
-    Attributes
-    ----------
-    relevance:
-        Per-document label, parallel to ``documents``. Graded 0-3 for TREC
-        DL; 1 for a HotpotQA supporting paragraph and 0 for a distractor.
-    answer:
-        Gold answer string, or ``None`` for benchmarks that have none.
-    """
+    """One query with a fixed, labelled candidate set."""
 
     query_id: str
     query: str
@@ -81,7 +75,7 @@ def load_trec_dl(
 
     Each example holds the highest-graded judged passages for one query plus
     judged non-relevant ones, capped at ``max_documents``. Keeping the pool
-    small and fixed is deliberate: the interventions in ``mechir.pipeline``
+    small and fixed is deliberate: the interventions in ``mechir.rag``
     reorder and ablate a *fixed* candidate set, so a full ranked list is
     neither needed nor wanted.
 
@@ -147,13 +141,6 @@ def load_hotpotqa(
     answer. That makes it the natural benchmark for the causal ablation
     measures: ``document_necessity`` can be scored directly against which
     paragraphs actually support the answer.
-
-    Parameters
-    ----------
-    only_supported:
-        Skip questions where no candidate paragraph matches a supporting
-        title, which would otherwise look like a total ablation failure when
-        it is really a data problem.
     """
     from datasets import load_dataset
 
@@ -176,7 +163,10 @@ def load_hotpotqa(
             RagExample(
                 query_id=row["id"],
                 query=row["question"],
-                documents=[f"{t}. {''.join(s)}" for t, s in zip(titles, sentences)],
+                documents=[
+                    f"{t}. {''.join(s)}"
+                    for t, s in zip(titles, sentences, strict=False)
+                ],
                 relevance=relevance,
                 doc_ids=list(titles),
                 answer=row["answer"],
@@ -194,6 +184,82 @@ def load_hotpotqa(
     return examples
 
 
+def load_musique(
+    split: str = "validation",
+    max_queries: Optional[int] = None,
+    hops: Optional[int] = None,
+    max_documents: Optional[int] = 10,
+    seed: int = 0,
+) -> List[RagExample]:
+    """Labelled candidate sets from MuSiQue-Answerable.
+
+    The same shape as :func:`load_hotpotqa`, and the reason to prefer it:
+    HotpotQA permits single-hop shortcuts, which is not a detail here
+    because the causal measures in :mod:`mechir.rag.multihop` are trying to
+    detect exactly that. MuSiQue composes its questions from single-hop
+    pairs chosen so that no step is answerable without the previous one, and
+    reports a far lower disconnected-reasoning score than HotpotQA as a
+    result. An interaction effect that survives on MuSiQue is about the
+    reader; one that only appears on HotpotQA is about the dataset.
+
+    It does *not* fix contamination. The paragraphs are Wikipedia, so the
+    underlying facts sit in most pretraining corpora either way -- that is a
+    separate problem needing counterfactual contexts or popularity
+    stratification, not a different multi-hop set.
+    """
+    from datasets import load_dataset
+
+    data = load_dataset("dgslibisey/MuSiQue", split=split)
+    rng = random.Random(seed)
+
+    examples: List[RagExample] = []
+    skipped = 0
+
+    for row in data:
+        paragraphs = row["paragraphs"]
+        supporting = [p for p in paragraphs if p["is_supporting"]]
+        distractors = [p for p in paragraphs if not p["is_supporting"]]
+
+        if not supporting:
+            skipped += 1
+            continue
+        if hops is not None and len(supporting) != hops:
+            continue
+
+        kept = list(paragraphs)
+        if max_documents is not None and len(kept) > max_documents:
+            room = max_documents - len(supporting)
+            if room < 0:
+                skipped += 1
+                continue
+            kept = supporting + rng.sample(distractors, room)
+            # Sample, then restore the original order: position is a strong
+            # cue for a reader, and leaving the gold paragraphs bunched at
+            # the front would hand the causal measures a confound.
+            kept.sort(key=lambda p: p["idx"])
+
+        examples.append(
+            RagExample(
+                query_id=row["id"],
+                query=row["question"],
+                documents=[f"{p['title']}. {p['paragraph_text']}" for p in kept],
+                relevance=[int(p["is_supporting"]) for p in kept],
+                doc_ids=[str(p["idx"]) for p in kept],
+                answer=row["answer"],
+            )
+        )
+        if max_queries is not None and len(examples) >= max_queries:
+            break
+
+    if skipped:
+        logger.warning(
+            "skipped %d MuSiQue questions with no supporting paragraph or "
+            "more supporting paragraphs than max_documents",
+            skipped,
+        )
+    return examples
+
+
 def sample_filler(
     examples: Sequence[RagExample],
     exclude: int,
@@ -205,7 +271,7 @@ def sample_filler(
     Resample ablation needs replacements that carry no evidence for the
     query under test. Documents from a different query satisfy that while
     staying in-distribution, which rotating the candidate set does not --
-    see ``mechir.pipeline.ablation``.
+    see ``mechir.rag.ablation``.
     """
     pool = [
         document
@@ -231,6 +297,7 @@ __all__ = [
     "RagExample",
     "load_trec_dl",
     "load_hotpotqa",
+    "load_musique",
     "sample_filler",
     "iter_examples",
 ]

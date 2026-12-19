@@ -1,6 +1,6 @@
-from torch.utils.data import Dataset
-import pandas as pd
 import ir_datasets as irds
+import pandas as pd
+from torch.utils.data import Dataset
 
 
 class MechIRDataset(Dataset):

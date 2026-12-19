@@ -2,9 +2,10 @@
 # collections, with nothing mocked.
 #
 # Deliberately NOT part of the per-push job in python-package.yml. A cold run
-# of this suite downloads roughly 1.4GB:
+# of this suite downloads several GB, including:
 #
-#   sebastian-hofstaetter/distilbert-dot-tas_b-b256-msmarco   ~507MB
+#   Alibaba-NLP/gte-reranker-modernbert-base, lightonai/GTE-ModernColBERT-v1
+#   Alibaba-NLP/gte-modernbert-base and the BERT model of each family
 #   castorini/monot5-small-msmarco-10k                        ~462MB
 #   hotpot_qa (distractor config, via `datasets`)              ~343MB
 #   cross-encoder/ms-marco-MiniLM-L-6-v2                       ~88MB
@@ -46,7 +47,7 @@ concurrency:
 jobs:
   integration:
     runs-on: ubuntu-latest
-    # Generous, because a cold cache means ~1.4GB of downloads, but bounded:
+    # Generous, because a cold cache means several GB of downloads, but bounded:
     # a hung model load should not burn six hours of runner time.
     timeout-minutes: 60
 

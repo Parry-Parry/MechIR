@@ -1,10 +1,9 @@
-import numpy as np
-import pandas as pd
 import matplotlib.pyplot as plt
-import seaborn as sns
+import numpy as np
 import plotly.graph_objs as go
-import plotly.subplots as sp
 import plotly.io as pio
+import plotly.subplots as sp
+import seaborn as sns
 
 # TODO: results loading helper functions
 

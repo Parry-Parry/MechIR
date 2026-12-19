@@ -70,7 +70,7 @@ jobs:
 
     # The fast suite: unit and acceptance. Selected by marker rather than by
     # directory so this and `make test` cannot drift apart, and so a new
-    # directory is covered by default. test/integration downloads ~1.4GB of
+    # directory is covered by default. test/integration downloads several GB of
     # checkpoints and runs nightly in integration.yml instead.
     - name: Test
       run: pytest -m "not integration" -v

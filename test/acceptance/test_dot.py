@@ -1,13 +1,13 @@
 import pytest
 import torch
-from mechir import Dot
-from transformers import AutoTokenizer
 from transformer_lens.ActivationCache import ActivationCache
+from transformers import AutoTokenizer
+
+from mechir import Dot
 
 
 @pytest.fixture(scope="module")
 def dot_model():
-    tokenizer = AutoTokenizer.from_pretrained("bert-base-uncased")
     return Dot(
         model_name_or_path="bert-base-uncased", pooling_type="mean", return_cache=True
     )

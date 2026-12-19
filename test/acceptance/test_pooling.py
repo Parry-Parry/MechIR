@@ -7,7 +7,9 @@ from transformers import AutoModel, AutoTokenizer
 from mechir import Dot
 from mechir.modelling.backbones import POOLING
 
-MODEL = "sebastian-hofstaetter/distilbert-dot-tas_b-b256-msmarco"
+# Was a DistilBERT checkpoint until the TransformerLens 4 move, which
+# dropped DistilBERT support. A BERT bi-encoder exercises the same paths.
+MODEL = "sentence-transformers/msmarco-bert-base-dot-v5"
 TEXTS = [
     "what is a cat",
     "a cat is a small domesticated animal that people keep as a pet",
@@ -114,5 +116,7 @@ def test_mean_pooling_matches_huggingface(tokenizer):
 
 
 def test_unknown_pooling_type_is_rejected():
-    with pytest.raises(AssertionError, match="Unknown pooling_type"):
+    # ValueError, not AssertionError: asserts are stripped under python -O,
+    # which turned a misspelled pooling_type into a later KeyError.
+    with pytest.raises(ValueError, match="unknown pooling_type"):
         Dot(MODEL, pooling_type="maxsim")

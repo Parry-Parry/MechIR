@@ -1,19 +1,20 @@
-"""Backbone dispatch and pooling.
+"""Backbone loading and pooling.
 
-Maps a checkpoint's HuggingFace architecture onto the hooked class that can
-host it. Encoder checkpoints go to mechir's own ported encoders; decoder
-checkpoints go to TransformerLens's HookedTransformer, which already covers
-the Qwen/Llama/Mistral families that modern IR models are built on.
+TransformerLens 4's `TransformerBridge` hosts encoders and decoders alike,
+so the dispatch this module used to perform -- mechir's own ported encoders
+for BERT-likes, `HookedTransformer` for decoders -- is gone. What is left
+is the pooling, and one loader that still reports whether a checkpoint is a
+decoder, because the callers key some behaviour off that.
 """
 
 import logging
 from typing import Callable, Dict, Optional, Tuple
 
 import torch
-from transformers import AutoConfig, AutoModel, AutoModelForCausalLM
-from transformer_lens import HookedTransformer
+from transformer_lens.model_bridge import TransformerBridge
+from transformers import AutoModel, AutoModelForCausalLM
 
-from mechir.modelling.architectures import HookedDistilBert, HookedEncoder
+from mechir.modelling.bridge import boot_bridge, hf_architecture
 
 logger = logging.getLogger(__name__)
 
@@ -39,63 +40,32 @@ def _is_decoder(architecture: str) -> bool:
     return any(a.lower() in architecture.lower() for a in DECODER_ARCHITECTURES)
 
 
-def hf_architecture(model_name_or_path: str) -> str:
-    """The checkpoint's declared architecture, or "" when it declares none."""
-    config = AutoConfig.from_pretrained(model_name_or_path)
-    architectures = getattr(config, "architectures", None) or []
-    return architectures[0] if architectures else ""
-
-
 def get_backbone(model_name_or_path: str) -> Tuple[Callable, Callable, bool]:
-    """Resolve a checkpoint to the classes that can load it.
+    """The HuggingFace class for a checkpoint, and whether it is a decoder.
 
-    Returns
-    -------
-    (hooked_cls, hf_cls, is_decoder)
-        ``hooked_cls`` hosts the hooked model, ``hf_cls`` loads the source
-        weights, and ``is_decoder`` selects the forward convention --
-        decoders have no ``return_type="embeddings"`` and need the final
-        norm applied by hand.
+    The hooked class is no longer part of the answer: one bridge hosts
+    every architecture. Kept returning a triple so existing callers and
+    tests read unchanged.
     """
     architecture = hf_architecture(model_name_or_path)
-
-    if _is_decoder(architecture):
-        return HookedTransformer, AutoModelForCausalLM, True
-    if "distilbert" in architecture.lower():
-        return HookedDistilBert, AutoModel, False
-    if not architecture:
-        logger.warning(
-            "%s declares no architecture; assuming a BERT-style encoder.",
-            model_name_or_path,
-        )
-    return HookedEncoder, AutoModel, False
+    decoder = _is_decoder(architecture)
+    hf_cls = AutoModelForCausalLM if decoder else AutoModel
+    return TransformerBridge, hf_cls, decoder
 
 
 def load_backbone(model_name_or_path: str, official_name: str, device, **kwargs):
-    """Build the hooked model and return it with its source model.
+    """Boot the bridge and return it with the source model.
 
-    Decoder backbones load with weight processing disabled so activations
-    match the source model, which is what diagnostic work needs.
+    `enable_compatibility_mode` is deliberately not called. It restores
+    HookedTransformer's weight processing -- folded LayerNorm, centred
+    writing weights -- and diagnostic work wants activations that match the
+    source model, which is what the bridge gives by default. The old
+    decoder path passed fold_ln=False for the same reason.
     """
-    hooked_cls, hf_cls, is_decoder = get_backbone(model_name_or_path)
+    _, hf_cls, is_decoder = get_backbone(model_name_or_path)
     hf_model = hf_cls.from_pretrained(model_name_or_path).eval().to(device)
-
-    if is_decoder:
-        hooked = hooked_cls.from_pretrained(
-            official_name,
-            hf_model=hf_model,
-            device=device,
-            fold_ln=False,
-            center_writing_weights=False,
-            center_unembed=False,
-            **kwargs,
-        )
-    else:
-        hooked = hooked_cls.from_pretrained(
-            official_name, hf_model=hf_model, device=device, **kwargs
-        )
-
-    return hooked, hf_model, is_decoder
+    bridge = boot_bridge(model_name_or_path, device, **kwargs)
+    return bridge, hf_model, is_decoder
 
 
 def _pool_cls(x: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
