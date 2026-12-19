@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1
+
+Last of the TransformerLens 2 line, kept on the `legacy/tl2` branch to
+reproduce TAS-B results.
+
+* `torch<2.16`, which can still load the TAS-B checkpoint.
+* `scripts/reproduce_tasb.py` reruns the ECIR 2025 head patching on the stored
+  query-document pairs and compares the result with the stored maps.
+* `uv.lock` is committed, so the environment is reproducible as well.
+
 ## 0.2.0
 
 ### MonoT5 patching works

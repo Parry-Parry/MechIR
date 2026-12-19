@@ -1,5 +1,17 @@
 # MechIR
 
+> **This is the `legacy/tl2` branch.** It stays on TransformerLens 2 so that
+> results on TAS-B and other DistilBERT or ELECTRA models can be reproduced.
+> For anything else, use `main`.
+>
+> To rerun the TAS-B head patching from the ECIR 2025 paper and compare it with
+> the maps in `data/patching`:
+>
+> ```
+> uv sync --locked
+> uv run python scripts/reproduce_tasb.py TFC1 out/
+> ```
+
 ## An IR Library for Mechanistic Interpretability
 
 This library exists to make encoders first-class citizens in Mechanistic Interpretability, particularly with a focus on Information Retrieval and representation learning. We presented this work as a demo at ECIR 2025: https://arxiv.org/pdf/2501.10165
