@@ -80,8 +80,9 @@ jobs:
         )
         from mechir import rank_metrics
         from mechir.data import MechIRDataset, CatDataCollator, DotDataCollator
-        from mechir.modelling.architectures import HookedEncoder, HookedDistilBert
         from mechir.modelling.backbones import POOLING, get_backbone
+        from mechir.modelling.bridge import BridgeBackbone
+        from mechir.modelling.modernbert import register_modernbert
         from mechir.perturb import perturbation
         import mechir.plotting  # must not need the plotting extra
 
