@@ -1,20 +1,18 @@
-from . import AbstractPerturbation
-from . import data
-
-from typing import Union, Optional, Dict
-from pathlib import Path
 from collections import Counter
+from pathlib import Path
+from typing import Callable, Dict, Optional, Sequence, Union
+
 import pyterrier as pt
-import pyterrier.terrier as T
-from pyterrier.java import J
+
+from . import AbstractPerturbation, data
 
 if not pt.java.started():
     pt.java.init()
-from functools import lru_cache
-from collections import defaultdict
-import math
-from nltk import word_tokenize
 import importlib.resources as pkg_resources
+import math
+from collections import defaultdict
+
+from nltk import word_tokenize
 
 Index = pt.java.autoclass("org.terrier.structures.Index")
 IndexRef = pt.java.autoclass("org.terrier.querying.IndexRef")
@@ -68,6 +66,8 @@ class IndexPerturbation(AbstractPerturbation):
         self._stopwords = Stopwords().isStopword if stopwords else lambda x: False
         self.exact_match = exact_match
 
+        self._terms_cache: Dict[str, Dict[str, str]] = {}
+
         self.tf = defaultdict(float)
         self.df = defaultdict(float)
 
@@ -75,24 +75,30 @@ class IndexPerturbation(AbstractPerturbation):
             self.tf[term] = obj.getFrequency()
             self.df[term] = obj.getDocumentFrequency()
 
-    @lru_cache(None)
     def _terms(self, text: str) -> Dict[str, str]:
-        terms = {
-            term: self._stem(str(term))
-            for term in self._tokeniser(text)
-            if term is not None and not self._stopwords(str(term))
-        }
-        return terms
+        """Tokenise, drop stopwords, stem. Cached per instance.
+
+        Not ``lru_cache``: that keys on ``self`` and never releases it, so an
+        index holding a whole lexicon stays reachable for the life of the
+        process.
+        """
+        cached = self._terms_cache.get(text)
+        if cached is None:
+            cached = {
+                term: self._stem(str(term))
+                for term in self._tokeniser(text)
+                if term is not None and not self._stopwords(str(term))
+            }
+            self._terms_cache[text] = cached
+        return cached
 
     @property
     def document_count(self) -> int:
         return self.num_docs
 
-    @lru_cache(None)
     def term_frequency(self, text: str, term: str):
         return self.tf.get(term, 0.0)
 
-    @lru_cache(None)
     def document_frequency(self, term: str):
         return self.df.get(term, 0.0)
 
@@ -105,50 +111,46 @@ class IndexPerturbation(AbstractPerturbation):
     def get_counts(self, text: str) -> Dict[str, int]:
         return Counter(self._terms(text).values())
 
-    def get_tf(self, term: str, text: str) -> int:
-        return self.get_counts(text)[term]
+    def _score_text(
+        self,
+        text: str,
+        score: Callable[[str, Dict[str, int]], float],
+        terms: Optional[Sequence[str]] = None,
+    ) -> Dict[str, float]:
+        """Score every term of ``text``, optionally keeping only ``terms``.
 
-    def get_tf_text(self, text: str, terms: list = []) -> Dict[str, int]:
-        if len(terms) > 0:
-            return {
-                term: self.get_tf(stemmed, text)
-                for term, stemmed in self.get_terms(text).items()
-                if stemmed in terms
-            }
+        ``counts`` is computed once and passed down. Scoring each term
+        through a per-term lookup instead made this quadratic in the length
+        of the text, because every lookup re-tokenised and re-counted it.
+        """
+        counts = self.get_counts(text)
+        keep = set(terms) if terms else None
         return {
-            term: self.get_tf(stemmed, text)
+            term: score(stemmed, counts)
             for term, stemmed in self.get_terms(text).items()
+            if keep is None or stemmed in keep
         }
 
-    def get_idf(self, term: str, text: str) -> float:
-        return self.inverse_document_frequency(term)
+    def get_tf_text(
+        self, text: str, terms: Optional[Sequence[str]] = None
+    ) -> Dict[str, int]:
+        return self._score_text(text, lambda term, counts: counts[term], terms)
 
-    def get_idf_text(self, text: str, terms: list = []) -> Dict[str, float]:
-        if len(terms) > 0:
-            return {
-                term: self.get_idf(stemmed, text)
-                for term, stemmed in self.get_terms(text).items()
-                if stemmed in terms
-            }
-        return {
-            term: self.get_idf(stemmed, text)
-            for term, stemmed in self.get_terms(text).items()
-        }
+    def get_idf_text(
+        self, text: str, terms: Optional[Sequence[str]] = None
+    ) -> Dict[str, float]:
+        return self._score_text(
+            text, lambda term, _counts: self.inverse_document_frequency(term), terms
+        )
 
-    def get_tfidf(self, term: str, text: str):
-        return self.get_tf(term, text) * self.get_idf(term, text)
-
-    def get_tfidf_text(self, text: str, terms: list = []) -> Dict[str, float]:
-        if len(terms) > 0:
-            return {
-                term: self.get_tfidf(stemmed, text)
-                for term, stemmed in self.get_terms(text).items()
-                if stemmed in terms
-            }
-        return {
-            term: self.get_tfidf(stemmed, text)
-            for term, stemmed in self.get_terms(text).items()
-        }
+    def get_tfidf_text(
+        self, text: str, terms: Optional[Sequence[str]] = None
+    ) -> Dict[str, float]:
+        return self._score_text(
+            text,
+            lambda term, counts: counts[term] * self.inverse_document_frequency(term),
+            terms,
+        )
 
 
 __all__ = ["IndexPerturbation"]

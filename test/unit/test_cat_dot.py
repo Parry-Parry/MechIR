@@ -1,6 +1,7 @@
 import pytest
-from mechir import Cat, Dot
 from transformers import AutoTokenizer
+
+from mechir import Cat, Dot
 
 
 @pytest.fixture(scope="module")

@@ -2,7 +2,8 @@ import torch
 
 
 def pad(a: list, b: list, tok: str):
-    assert type(a) == type(b) == list, "Both a and b must be lists"
+    if not isinstance(a, list) or not isinstance(b, list):
+        raise TypeError("pad() takes two lists")
 
     padded = []
     i, j = 0, 0
@@ -66,16 +67,16 @@ class BaseCollator(object):
 
     def get_data(self, batch):
         if self.pre_perturbed:
-            queries, docs, perturbed = zip(*batch)
+            queries, docs, perturbed = zip(*batch, strict=False)
         else:
-            queries, docs = zip(*batch)
+            queries, docs = zip(*batch, strict=False)
             perturbed = [
                 self.transformation_func(doc, query=query) for query, doc in batch
             ]
 
         batch_padded_docs, batch_padded_perturbed_docs = [], []
 
-        for doc_a, doc_b in zip(docs, perturbed):
+        for doc_a, doc_b in zip(docs, perturbed, strict=False):
             padded_a, padded_b = self.pad_by_perturb_type(doc_a, doc_b)
             batch_padded_docs.append(padded_a)
             batch_padded_perturbed_docs.append(padded_b)
@@ -173,7 +174,11 @@ def pad_tokenized(
     a_batch_attn_final, b_batch_attn_final = [], []
 
     for a_tokens, b_tokens, a_mask, b_mask in zip(
-        a_batch_input_ids, b_batch_input_ids, a_batch_attn_mask, b_batch_attn_mask
+        a_batch_input_ids,
+        b_batch_input_ids,
+        a_batch_attn_mask,
+        b_batch_attn_mask,
+        strict=False,
     ):
         a_padded_tokens, b_padded_tokens = [], []
         a_padded_attn_mask, b_padded_attn_mask = [], []

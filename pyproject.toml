@@ -4,31 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mechir"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
-  # Upper bound is load-bearing: TransformerLens 4.0 removed
-  # `loading_from_pretrained`, `pretrained.weight_conversions` and
-  # `HookedEncoder`, all of which mechir imports. See docs/upgrading.md.
-  "transformer_lens>=2.15,<3",
-  "sae_lens>=6",
-  # torch 2.16 refuses to load pre-1.6 (non-zip) checkpoints with
-  # weights_only=True, which is how transformers loads them. TAS-B, the
-  # bi-encoder used in the README and tests, is published only in that format.
-  "torch<2.16",
-  # Upper bound is load-bearing, like the TransformerLens one above and for the
-  # same reason: TransformerLens 2.x reaches into transformers internals that
-  # 5.0 reorganised. Against transformers 5 every HookedTransformer test dies
-  # with "'GPTNeoXConfig' object has no attribute 'rotary_pct'". Unpinned, this
-  # resolves to 5.x locally while CI happens to get 4.57.6 -- the same
-  # unpinned-dependency drift that kept `main` red for two days.
-  "transformers>=4.40,<5",
+  # TransformerLens 4 is a different package: `utils` became `utilities`,
+  # HookedTransformer/HookedEncoder gave way to TransformerBridge, and the
+  # vendored encoder architectures this package used to carry are no longer
+  # needed because the bridge covers BERT and T5. See docs/upgrading.md.
+  "transformer_lens>=4.5,<5",
+  "torch",
+  # TransformerLens 4 requires transformers 5.
+  "transformers>=5.9,<6",
   "ir_datasets",
-  # TransformerLens 2.x caps numpy<2; pyarrow>=21 requires numpy>=2 at
-  # runtime without declaring it, so both need bounding or `import mechir`
-  # dies with "pyarrow requires NumPy 2.0 or newer".
-  "numpy>=1.26,<2",
-  "datasets<4",
-  "pyarrow<21",
+  "numpy",
+  "datasets",
   # Imported unconditionally but previously undeclared.
   "jaxtyping",
   "pandas",
@@ -56,14 +44,14 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# mechir.pipeline -- ranker-and-reader interpretability. Research code, not
+# mechir.rag -- ranker-and-reader interpretability. Research code, not
 # settled library surface. The HotpotQA loader reads answers from the
 # HuggingFace `datasets` distractor config, because beir/hotpotqa exposes no
 # answer field; core already constrains `datasets` for an unrelated numpy
 # reason, so this names the dependency the feature actually needs rather
 # than relying on that.
 rag = [
-  "datasets<4",
+  "datasets",
   "ir_datasets",
 ]
 # Plotting was core until 0.2.0, which meant `pip install mechir` pulled
@@ -90,6 +78,19 @@ examples = [
 axiomatic = [
   "python-terrier",
   "ir_axioms",
+  # ir_axioms caps numpy below 2, while pyarrow 21 and later needs numpy 2 at
+  # import time without declaring it. Unbounded, the two resolve to an install
+  # where `import datasets` fails.
+  "pyarrow<21",
+]
+# Numerical extras for offline analysis -- rank correlations and the
+# benchmark loaders. The library itself imports none of them, and scipy
+# in particular was once imported by analysis code without ever being
+# declared, so a clean install ran the library fine and failed on import.
+experiments = [
+  "scipy",
+  "datasets",
+  "ir_datasets",
 ]
 dev = [
   "pytest",
@@ -111,3 +112,28 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 mechir = ["perturb/data/stopwords.txt"]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+extend-select = ["I", "B"]
+# jaxtyping shape annotations -- Int[torch.Tensor, "batch pos"] -- are string
+# literals that ruff parses as forward references and rejects. 119 false
+# positives buried the real findings, and per-line noqa was applied
+# inconsistently across the modelling package.
+ignore = ["F722"]
+
+[tool.ruff.lint.per-file-ignores]
+# Re-export surface.
+"**/__init__.py" = ["F401", "F403"]
+# Adapted from TransformerLens; kept diffable against upstream.
+"src/mechir/modelling/hooked/*.py" = ["E402", "E741", "F401"]
+# Optional dependencies are imported behind availability guards, so the
+# imports are genuinely late and genuinely unused -- that is the check.
+"src/mechir/util.py" = ["F401"]
+# `config` is constructed before the submodules that read it are imported,
+# so the import order is a real constraint rather than untidiness.
+"src/mechir/__init__.py" = ["E402", "F401", "F403"]
+# A bare attribute access inside pytest.raises IS the assertion there.
+"test/unit/test_plotting_extra.py" = ["B018"]

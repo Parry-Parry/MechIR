@@ -1,13 +1,13 @@
-from pathlib import Path
-from functools import partial
-from typing import Any
 import random
+from functools import partial
+from pathlib import Path
+from typing import Any
+
 from ..index import IndexPerturbation
 
 
 class FrequencyPerturbation(IndexPerturbation):
-    """
-    A perturbation that adds terms to a document based on their frequency in the document or query. TFI, IDF, and TFIDF are supported.
+    """A perturbation that adds terms to a document based on their frequency in the document or query. TFI, IDF, and TFIDF are supported.
 
     params:
         index_location: The location of the index to use for term frequency calculations. should be a PyTerrier index or a path to a PyTerrier index.

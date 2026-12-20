@@ -6,39 +6,24 @@ of two label tokens at one position. Qwen3-Reranker contrasts "yes" against
 first decoder position. Same scorer, different backbone and position.
 """
 
-from typing import Callable, Optional
-
 import logging
+from typing import Callable, Optional, Sequence, Tuple
+
 import torch
 from jaxtyping import Float
 from transformers import AutoTokenizer
-from transformer_lens.ActivationCache import ActivationCache
-from transformer_lens.hook_points import HookedRootModule
-import transformer_lens.utils as utils
 
+from mechir.modelling._tl_compat import ActivationCache, HookedRootModule
 from mechir.modelling.backbones import load_backbone
-from mechir.modelling.hooked.loading_from_pretrained import get_official_model_name
+from mechir.modelling.bridge import BridgeHookMixin, to_device
 from mechir.modelling.patched import PatchedMixin
-from mechir.modelling.sae import SAEMixin
-from mechir.util import linear_rank_function
+from mechir.util import linear_rank_function, resolve_device
 
 logger = logging.getLogger(__name__)
 
 
-class GenerativeRanker(HookedRootModule, PatchedMixin, SAEMixin):
-    """Decoder-backbone reranker scored by a two-token logit contrast.
-
-    Parameters
-    ----------
-    model_name_or_path: str
-        A decoder checkpoint, e.g. ``Qwen/Qwen3-Reranker-0.6B``.
-    pos_token, neg_token: str
-        Label tokens whose logits are contrasted. Each must encode to exactly
-        one vocabulary id.
-    softmax_output: bool
-        Return ``softmax([pos, neg])[0]`` in ``[0, 1]`` instead of the raw
-        logit difference.
-    """
+class GenerativeRanker(BridgeHookMixin, HookedRootModule, PatchedMixin):
+    """Decoder-backbone reranker scored by a two-token logit contrast."""
 
     def __init__(
         self,
@@ -51,7 +36,7 @@ class GenerativeRanker(HookedRootModule, PatchedMixin, SAEMixin):
         return_cache: bool = False,
     ) -> None:
         super().__init__()
-        self.model_name_or_path = get_official_model_name(model_name_or_path)
+        self.model_name_or_path = model_name_or_path
         self.tokenizer = (
             AutoTokenizer.from_pretrained(model_name_or_path)
             if tokenizer is None
@@ -61,7 +46,7 @@ class GenerativeRanker(HookedRootModule, PatchedMixin, SAEMixin):
         self.pos_token = self._single_token_id(pos_token)
         self.neg_token = self._single_token_id(neg_token)
 
-        self._device = utils.get_device()
+        self._device = resolve_device()
         self._model, self.__hf_model, is_decoder = load_backbone(
             model_name_or_path, self.model_name_or_path, self._device
         )
@@ -74,7 +59,10 @@ class GenerativeRanker(HookedRootModule, PatchedMixin, SAEMixin):
         self.softmax_output = softmax_output
         self._return_cache = return_cache
 
-        self.setup()
+        # No setup(): HookedRootModule.setup() walks every child module and
+        # rewrites hook-point names, which corrupts the registry the bridge
+        # built when it booted -- hooks then resolve by hook_dict lookup but
+        # raise KeyError when actually registered. The bridge owns its hooks.
 
     def _single_token_id(self, token: str) -> int:
         """Resolve ``token`` to one vocabulary id."""
@@ -121,6 +109,7 @@ class GenerativeRanker(HookedRootModule, PatchedMixin, SAEMixin):
         attention_mask: Float[torch.Tensor, "batch seq"],
         token_type_ids: Float[torch.Tensor, "batch seq"] = None,
     ):
+        input_ids, attention_mask = to_device(self._device, input_ids, attention_mask)
         logits = self._model(
             input_ids, attention_mask=attention_mask, return_type="logits"
         )
@@ -166,17 +155,14 @@ class GenerativeRanker(HookedRootModule, PatchedMixin, SAEMixin):
         sequences: dict,
         sequences_p: dict,
         patch_type: str = "block_all",
-        layer_head_list: list = [],
+        layer_head_list: Sequence[Tuple[int, int]] = (),
         patching_metric: Callable = linear_rank_function,
     ):
-        assert patch_type in self._patch_funcs, (
-            f"Patch type {patch_type} not recognized. "
-            f"Choose from {self._patch_funcs.keys()}"
-        )
+        patch_func = self._patch_func(patch_type)
         scores, _ = self.score(sequences)
         scores_p, cache = self.score(sequences_p, cache=True)
 
-        patched_output = self._patch_funcs[patch_type](
+        patched_output = patch_func(
             corrupted_tokens=sequences,
             clean_cache=cache,
             patching_metric=patching_metric,

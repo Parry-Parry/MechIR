@@ -1,16 +1,17 @@
 # Requires the examples extra:
 #
 #     pip install "mechir[examples]"   # from a checkout: uv sync --extra examples
-from fire import Fire
 import ir_datasets as irds
 import numpy as np
-import torch
 import pandas as pd
+import pyterrier as pt
+import torch
+from fire import Fire
 from tqdm import tqdm
+
 import mechir
 from mechir import Cat, Dot
 from mechir.data import CatDataCollator, DotDataCollator, MechDataset
-import pyterrier as pt
 
 if not pt.java.started():
     pt.java.init()

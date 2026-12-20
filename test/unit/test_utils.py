@@ -1,18 +1,29 @@
 import torch
-from transformer_lens import utils
 
 # Devices mechir can legitimately resolve to. "mps" matters for local
 # development on Apple silicon.
 VALID_DEVICE_TYPES = {"cpu", "cuda", "mps"}
 
 
-def test_get_device_returns_a_torch_device():
-    """``get_device`` returns a ``torch.device``, not a string.
+def test_resolve_device_returns_a_string():
+    """``resolve_device`` returns a device *string*.
 
-    ``HookedTransformerConfig.__post_init__`` assigns this straight onto
-    ``cfg.device``, so anything comparing ``cfg.device`` to a string literal
-    will silently never match.
+    It used to wrap TransformerLens's ``get_device``, which returned a
+    ``torch.device`` because ``HookedTransformerConfig`` assigned it
+    straight onto ``cfg.device``. That config class is gone with
+    TransformerLens 4, and the value now goes to
+    ``TransformerBridge.boot_transformers(device=...)`` and ``Tensor.to``,
+    both of which take a string.
     """
-    device = utils.get_device()
-    assert isinstance(device, torch.device)
-    assert device.type in VALID_DEVICE_TYPES
+    from mechir.util import resolve_device
+
+    device = resolve_device()
+    assert isinstance(device, str)
+    # Must be something torch accepts, not just any string.
+    torch.device(device)
+
+
+def test_resolve_device_honours_an_explicit_preference():
+    from mechir.util import resolve_device
+
+    assert resolve_device("cpu") == "cpu"

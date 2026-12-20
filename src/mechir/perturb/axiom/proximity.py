@@ -1,12 +1,11 @@
-from typing import Any, Path
 import random
-from functools import partial
+from typing import Any, Path
+
 from ..index import IndexPerturbation
 
 
 class ProximityPerturbation(IndexPerturbation):
-    """
-    A perturbation that adds terms to a document based on their frequency in the document or query. TFI, IDF, and TFIDF are supported.
+    """A perturbation that adds terms to a document based on their frequency in the document or query. TFI, IDF, and TFIDF are supported.
 
     params:
         index_location: The location of the index to use for term frequency calculations. should be a PyTerrier index or a path to a PyTerrier index.

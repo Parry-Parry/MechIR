@@ -42,11 +42,11 @@ RANKERS = (Dot, Cat, MonoT5, GenerativeRanker)
 @pytest.mark.parametrize(
     "component, expected",
     [
-        ("resid_pre", "_model.blocks.3.hook_resid_pre"),
-        ("attn_out", "_model.blocks.3.hook_attn_out"),
-        ("mlp_out", "_model.blocks.3.hook_mlp_out"),
-        ("z", "_model.blocks.3.attn.hook_z"),
-        ("pattern", "_model.blocks.3.attn.hook_pattern"),
+        ("resid_pre", "blocks.3.hook_resid_pre"),
+        ("attn_out", "blocks.3.hook_attn_out"),
+        ("mlp_out", "blocks.3.hook_mlp_out"),
+        ("z", "blocks.3.attn.hook_z"),
+        ("pattern", "blocks.3.attn.hook_pattern"),
     ],
 )
 def test_single_stack_names(component, expected):
@@ -55,21 +55,24 @@ def test_single_stack_names(component, expected):
 
 @pytest.mark.parametrize(
     "strategy, stack",
-    [(ENCODER_HOOK_NAMES, "encoder"), (DECODER_HOOK_NAMES, "decoder")],
+    [(ENCODER_HOOK_NAMES, "encoder_blocks"), (DECODER_HOOK_NAMES, "decoder_blocks")],
 )
 @pytest.mark.parametrize("component", ["resid_pre", "attn_out", "mlp_out", "z"])
 def test_encoder_decoder_names_rewrite_the_stack(strategy, stack, component):
     """Regression: encoder-decoder hooks are not named `blocks.{layer}.…`."""
     name = strategy(component, 3)
 
-    assert name.startswith(f"_model.{stack}.3.")
-    assert "blocks" not in name
+    assert name.startswith(f"{stack}.3.")
+    # Not `"blocks" not in name`: TransformerLens 4 names these stacks
+    # `encoder_blocks` and `decoder_blocks`, so the substring is there by
+    # construction. What matters is that the bare stack was replaced.
+    assert not name.startswith("blocks.")
 
 
 def test_only_the_stack_segment_is_rewritten():
     """A naive `str.replace` would also hit a component containing the name."""
-    assert StackHookNames("encoder")("resid_pre", 0) == (
-        "_model.encoder.0.hook_resid_pre"
+    assert StackHookNames("encoder_blocks")("resid_pre", 0) == (
+        "encoder_blocks.0.hook_resid_pre"
     )
 
 

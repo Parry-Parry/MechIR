@@ -29,7 +29,10 @@ class MonoT5DataCollator(BaseCollator):
         batch_queries, batch_docs, batch_perturbed_docs = self.get_data(batch)
 
         tokenized_sequences = self.tokenizer(
-            [self.prompt(q, dx) for q, dx in zip(batch_queries, batch_docs)],
+            [
+                self.prompt(q, dx)
+                for q, dx in zip(batch_queries, batch_docs, strict=False)
+            ],
             padding="max_length",
             truncation=True,
             max_length=self.q_max_length + self.d_max_length,
@@ -37,7 +40,10 @@ class MonoT5DataCollator(BaseCollator):
             return_special_tokens_mask=self.special_mask,
         )
         tokenized_perturbed_sequences = self.tokenizer(
-            [self.prompt(q, dx) for q, dx in zip(batch_queries, batch_perturbed_docs)],
+            [
+                self.prompt(q, dx)
+                for q, dx in zip(batch_queries, batch_perturbed_docs, strict=False)
+            ],
             padding="max_length",
             truncation=True,
             max_length=self.q_max_length + self.d_max_length,

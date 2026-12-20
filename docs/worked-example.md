@@ -17,7 +17,7 @@ pip install "mechir[plotting]"   # from a checkout: uv sync --extra plotting
 ```python
 from mechir import Dot
 
-model = Dot("sebastian-hofstaetter/distilbert-dot-tas_b-b256-msmarco")
+model = Dot("Alibaba-NLP/gte-modernbert-base")
 n_layers = model._model.cfg.n_layers
 n_heads = model._model.cfg.n_heads
 print(n_layers, n_heads)

@@ -1,22 +1,28 @@
-from typing import Callable, Dict, Tuple, Union
 import logging
+from typing import Callable, Optional, Sequence, Tuple
+
 import torch
-from jaxtyping import Float
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
-from transformer_lens.ActivationCache import ActivationCache
-from transformer_lens.hook_points import HookedRootModule
-import transformer_lens.utils as utils
 import torch.nn.functional as F
+from transformers import AutoModelForSequenceClassification
+
+from mechir.modelling.backbones import POOLING
+from mechir.modelling.bridge import BridgeBackbone, hf_architecture
+from mechir.modelling.modernbert import is_modernbert
 from mechir.modelling.patched import PatchedMixin
-from mechir.modelling.sae import SAEMixin
-from mechir.modelling.hooked.loading_from_pretrained import get_official_model_name
 from mechir.util import linear_rank_function
-from mechir.modelling.architectures import HookedEncoderForSequenceClassification
 
 logger = logging.getLogger(__name__)
 
 
-class Cat(HookedRootModule, PatchedMixin, SAEMixin):
+class Cat(BridgeBackbone, PatchedMixin):
+    """Cross-encoder: one relevance score per query/document pair.
+
+    The bridge loads the checkpoint as a masked LM and drops the pooler and
+    classifier, so both are taken from the HuggingFace checkpoint and
+    applied here. Encoder weights are bit-identical either way; scores
+    reproduce the HuggingFace reference to ~1e-6.
+    """
+
     def __init__(
         self,
         model_name_or_path: str,
@@ -25,113 +31,76 @@ class Cat(HookedRootModule, PatchedMixin, SAEMixin):
         special_token: str = "a",
         softmax_output: bool = False,
         return_cache: bool = False,
+        device: Optional[str] = None,
     ) -> None:
-        super().__init__()
+        super().__init__(model_name_or_path, device=device)
+        if tokenizer is not None:
+            self.tokenizer = tokenizer
         self.num_labels = num_labels
-        self.tokenizer = (
-            AutoTokenizer.from_pretrained(model_name_or_path)
-            if tokenizer is None
-            else tokenizer
-        )
         self.special_token = special_token
-        self._device = utils.get_device()
-        self.model_name_or_path = get_official_model_name(model_name_or_path)
-        self.__hf_model = (
-            AutoModelForSequenceClassification.from_pretrained(self.model_name_or_path)
+        self.softmax_output = softmax_output
+        self._return_cache = return_cache
+
+        hf = (
+            AutoModelForSequenceClassification.from_pretrained(model_name_or_path)
             .eval()
             .to(self._device)
         )
+        self._pooler = getattr(getattr(hf, "bert", hf), "pooler", None)
+        self._classifier = hf.classifier
+        # ModernBERT pools by mean or CLS, then applies a dense/act/norm head.
+        self._prediction_head, self._pooling = None, POOLING["cls"]
+        if is_modernbert(hf_architecture(model_name_or_path)):
+            self._prediction_head = hf.head
+            self._pooling = POOLING[hf.config.classifier_pooling]
 
-        self._model = HookedEncoderForSequenceClassification.from_pretrained(
-            self.model_name_or_path, device=self._device, hf_model=self.__hf_model
-        )
-
-        # A checkpoint that is not already a sequence-classification model gets
-        # a randomly initialised head from AutoModelForSequenceClassification,
-        # and the config path that carries num_labels is never taken -- so the
-        # head comes out width-1 and log_softmax over it is identically zero.
-        # That made every patch output NaN, silently, which is how this went
-        # unnoticed. Warn rather than raise, since a bare encoder is still
-        # useful for testing the plumbing.
-        architectures = getattr(self.__hf_model.config, "architectures", None) or []
+        # Without a trained head the classifier is randomly initialised and
+        # every score is noise. Warn rather than raise: a bare encoder is
+        # still useful for exercising the plumbing.
+        architectures = getattr(hf.config, "architectures", None) or []
         if not any("SequenceClassification" in a for a in architectures):
             logger.warning(
                 "%s declares architectures=%s, not a *ForSequenceClassification "
                 "model. Its classification head is randomly initialised and "
                 "scores are not meaningful. Use a trained cross-encoder, e.g. "
                 "cross-encoder/ms-marco-MiniLM-L-6-v2.",
-                self.model_name_or_path,
+                model_name_or_path,
                 architectures,
             )
 
-        self.softmax_output = softmax_output
-        self._return_cache = return_cache
+    def head(self, hidden, attention_mask=None):
+        """Pool, then apply the trained head the bridge dropped."""
+        pooled = self._pooling(hidden, attention_mask)
+        if self._prediction_head is not None:
+            pooled = self._prediction_head(pooled)
+        elif self._pooler is not None:
+            pooled = torch.tanh(self._pooler.dense(pooled))
+        logits = self._classifier(pooled)
+        if self.softmax_output:
+            return F.log_softmax(logits, dim=-1)[:, 0]
+        return logits[:, 0]
 
-        self.setup()
-
-    def forward(
-        self,
-        input_ids: Float[torch.Tensor, "batch seq"],
-        attention_mask: Float[torch.Tensor, "batch seq"],
-        token_type_ids: Float[torch.Tensor, "batch seq"] = None,
-    ):
-        model_output = self._model(
-            input=input_ids,
-            attention_mask=attention_mask,
-            token_type_ids=token_type_ids,
-            return_type="logits",
+    def forward(self, input_ids, attention_mask, token_type_ids=None):
+        return self.head(
+            self.encode(input_ids, attention_mask, token_type_ids), attention_mask
         )
-        model_output = (
-            F.log_softmax(model_output, dim=-1)[:, 0]
-            if self.softmax_output
-            else model_output[:, 0]
-        )
-        return model_output
 
-    # Cat's `forward` already reduces logits to one score per item, so the
-    # default `PatchedMixin._patch_score` (the identity) is correct and the
-    # patching methods are inherited unchanged.
-
-    def run_with_cache(
-        self,
-        *model_args,
-        return_cache_object: bool = True,
-        cache_as_dict: bool = False,
-        remove_batch_dim: bool = False,
-        **kwargs,
-    ) -> Tuple[
-        Float[torch.Tensor, "batch pos d_vocab"],
-        Union[ActivationCache, Dict[str, torch.Tensor]],
-    ]:
-        """
-        Wrapper around run_with_cache in HookedRootModule. If return_cache_object is True, this will return an ActivationCache object, with a bunch of useful HookedTransformer specific methods, otherwise it will return a dictionary of activations as in HookedRootModule. This function was copied directly from HookedTransformer.
-        """
-        out, cache_dict = super().run_with_cache(
-            *model_args, remove_batch_dim=remove_batch_dim, **kwargs
-        )
-        if return_cache_object:
-            if not cache_as_dict:
-                cache = ActivationCache(
-                    cache_dict, self, has_batch_dim=not remove_batch_dim
-                )
-            return out, cache
-        else:
-            return out, None
+    # `forward` already reduces to one score per item, so the identity
+    # `PatchedMixin._patch_score` is correct and patching is inherited.
 
     @torch.no_grad()
     def score(self, sequences: dict, cache=False, cache_as_dict=False):
-        # token_type_ids marks the query/document split. Dropping it silently
-        # changes the score of every cross-encoder, so pass it when present.
+        # token_type_ids marks the query/document split. Dropping it changes
+        # the score of every cross-encoder, and the bridge accepts it only
+        # through **kwargs, so it has to be passed explicitly.
         token_type_ids = sequences.get("token_type_ids")
         if cache:
-            logits, cache = self.run_with_cache(
+            return self.run_with_cache(
                 sequences["input_ids"],
                 sequences["attention_mask"],
                 token_type_ids,
                 cache_as_dict=cache_as_dict,
             )
-            return logits, cache
-
         logits = self.forward(
             sequences["input_ids"], sequences["attention_mask"], token_type_ids
         )
@@ -143,34 +112,28 @@ class Cat(HookedRootModule, PatchedMixin, SAEMixin):
         sequences: dict,
         sequences_p: dict = None,
         patch_type: str = "block_all",
-        layer_head_list: list = [],
+        layer_head_list: Sequence[Tuple[int, int]] = (),
         patching_metric: Callable = linear_rank_function,
         perturbed_sequences: dict = None,
     ):
-        # CatDataCollator emits "perturbed_sequences", so accept that name too --
-        # otherwise the documented `model.patch(**batch)` workflow raises
-        # TypeError.
-        sequences_p = sequences_p if sequences_p is not None else perturbed_sequences
-        if sequences_p is None:
-            raise TypeError(
-                "patch() needs sequences_p (or perturbed_sequences, the key "
-                "CatDataCollator emits)"
-            )
-        assert patch_type in self._patch_funcs, (
-            f"Patch type {patch_type} not recognized. Choose from {self._patch_funcs.keys()}"
+        sequences_p = self._require_perturbed(
+            sequences_p, perturbed_sequences, "sequences_p", "perturbed_sequences"
         )
+        patch_func = self._patch_func(patch_type)
         scores, _ = self.score(sequences)
         scores_p, cache = self.score(sequences_p, cache=True)
 
-        patching_kwargs = {
-            "corrupted_tokens": sequences,
-            "clean_cache": cache,
-            "patching_metric": patching_metric,
-            "layer_head_list": layer_head_list,
-            "scores": scores,
-            "scores_p": scores_p,
-        }
-        patched_output = self._patch_funcs[patch_type](**patching_kwargs)
+        patched_output = patch_func(
+            corrupted_tokens=sequences,
+            clean_cache=cache,
+            patching_metric=patching_metric,
+            layer_head_list=layer_head_list,
+            scores=scores,
+            scores_p=scores_p,
+        )
         if self._return_cache:
             return patched_output, cache
         return patched_output, None
+
+
+__all__ = ["Cat"]

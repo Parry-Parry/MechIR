@@ -11,8 +11,6 @@ allocated shape is what is documented and the disagreement is called out.
 - [GenerativeRanker](generative-ranker.md) -- decoder backbone, scored by two
   label-token logits
 - [Worked example](worked-example.md) -- end to end, from dataset to heatmap
-- [Research notes](research-notes.md) -- measured results from
-  `mechir.pipeline`
 
 ## Shape conventions
 

@@ -1,16 +1,16 @@
-from typing import Callable
 import logging
+from typing import Callable, Sequence, Tuple
+
 import torch
 from jaxtyping import Float
+from transformer_lens.model_bridge import TransformerBridge
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
-from transformer_lens import HookedEncoderDecoder
-from transformer_lens.hook_points import HookedRootModule
-import transformer_lens.utils as utils
+
+from mechir.modelling._tl_compat import HookedRootModule
+from mechir.modelling.bridge import BridgeHookMixin, to_device
 from mechir.modelling.hook_names import ENCODER_HOOK_NAMES, HookNameStrategy
 from mechir.modelling.patched import PatchedMixin
-from mechir.modelling.sae import SAEMixin
-from mechir.modelling.hooked.loading_from_pretrained import get_official_model_name
-from mechir.util import linear_rank_function
+from mechir.util import linear_rank_function, resolve_device
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,7 @@ monoT5
 """
 
 
-class MonoT5(HookedRootModule, PatchedMixin, SAEMixin):
+class MonoT5(BridgeHookMixin, HookedRootModule, PatchedMixin):
     def __init__(
         self,
         model_name_or_path: str,
@@ -30,7 +30,7 @@ class MonoT5(HookedRootModule, PatchedMixin, SAEMixin):
         return_cache: bool = False,
     ) -> None:
         super().__init__()
-        self.model_name_or_path = get_official_model_name(model_name_or_path)
+        self.model_name_or_path = model_name_or_path
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_name_or_path)
         self.special_token = special_token
         # Single vocabulary ids. `encode(..., return_tensors="pt")[0]` would
@@ -38,20 +38,23 @@ class MonoT5(HookedRootModule, PatchedMixin, SAEMixin):
         self.pos_token = self._single_token_id(pos_token)
         self.neg_token = self._single_token_id(neg_token)
 
-        self._device = utils.get_device()
+        self._device = resolve_device()
         self.__hf_model = (
             AutoModelForSeq2SeqLM.from_pretrained(model_name_or_path)
             .eval()
             .to(self._device)
         )
-        self._model = HookedEncoderDecoder.from_pretrained(
+        self._model = TransformerBridge.boot_transformers(
             self.model_name_or_path, device=self._device, hf_model=self.__hf_model
         )
 
         self.softmax_output = softmax_output
         self._return_cache = return_cache
 
-        self.setup()
+        # No setup(): HookedRootModule.setup() walks every child module and
+        # rewrites hook-point names, which corrupts the registry the bridge
+        # built when it booted -- hooks then resolve by hook_dict lookup but
+        # raise KeyError when actually registered. The bridge owns its hooks.
 
     def _single_token_id(self, token: str) -> int:
         """Resolve ``token`` to one vocabulary id.
@@ -88,6 +91,7 @@ class MonoT5(HookedRootModule, PatchedMixin, SAEMixin):
         input_ids: Float[torch.Tensor, "batch seq"],
         attention_mask: Float[torch.Tensor, "batch seq"],
     ):
+        input_ids, attention_mask = to_device(self._device, input_ids, attention_mask)
         model_output = self._model(
             input=input_ids,
             one_zero_attention_mask=attention_mask,
@@ -138,22 +142,14 @@ class MonoT5(HookedRootModule, PatchedMixin, SAEMixin):
         sequences: dict,
         sequences_p: dict = None,
         patch_type: str = "block_all",
-        layer_head_list: list = [],
+        layer_head_list: Sequence[Tuple[int, int]] = (),
         patching_metric: Callable = linear_rank_function,
         perturbed_sequences: dict = None,
     ):
-        # MonoT5DataCollator emits "perturbed_sequences", so accept that name too --
-        # otherwise the documented `model.patch(**batch)` workflow raises
-        # TypeError.
-        sequences_p = sequences_p if sequences_p is not None else perturbed_sequences
-        if sequences_p is None:
-            raise TypeError(
-                "patch() needs sequences_p (or perturbed_sequences, the key "
-                "MonoT5DataCollator emits)"
-            )
-        assert patch_type in self._patch_funcs, (
-            f"Patch type {patch_type} not recognized. Choose from {self._patch_funcs.keys()}"
+        sequences_p = self._require_perturbed(
+            sequences_p, perturbed_sequences, "sequences_p", "perturbed_sequences"
         )
+        patch_func = self._patch_func(patch_type)
         scores, _ = self.score(sequences)
         scores_p, cache = self.score(sequences_p, cache=True)
 
@@ -165,7 +161,7 @@ class MonoT5(HookedRootModule, PatchedMixin, SAEMixin):
             "scores": scores,
             "scores_p": scores_p,
         }
-        patched_output = self._patch_funcs[patch_type](**patching_kwargs)
+        patched_output = patch_func(**patching_kwargs)
         if self._return_cache:
             return patched_output, cache
         return patched_output

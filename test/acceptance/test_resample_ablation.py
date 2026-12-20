@@ -6,10 +6,10 @@ Masking answers "did the answer need this document". Resampling answers
 
 import pytest
 import torch
-from transformer_lens import HookedTransformer
+from transformer_lens.model_bridge import TransformerBridge
 
 from mechir import Cat
-from mechir.pipeline import (
+from mechir.rag import (
     HardPermutation,
     Pipeline,
     document_necessity,
@@ -42,7 +42,7 @@ FILLER = [
 
 @pytest.fixture(scope="module")
 def reader():
-    return HookedTransformer.from_pretrained(READER, device="cpu")
+    return TransformerBridge.boot_transformers(READER, device="cpu")
 
 
 @pytest.fixture(scope="module")

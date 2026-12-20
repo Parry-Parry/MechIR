@@ -1,4 +1,5 @@
-from importlib.metadata import PackageNotFoundError, version as _version
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _version
 
 try:
     __version__ = _version("mechir")
@@ -22,8 +23,7 @@ class MechirConfig:
         return cls._instance
 
     def __call__(self, key, value=None):
-        """
-        Get or set a configuration value using function-style access.
+        """Get or set a configuration value using function-style access.
 
         Args:
             key (str): The configuration key
@@ -70,15 +70,45 @@ class MechirConfig:
 
 config = MechirConfig()
 
-from .modelling import (
-    Cat,
-    Dot,
-    GenerativeRanker,
-    MonoT5,
-    PatchedMixin,
-    SAEMixin,
-)
-from .modelling.hooked import conversion
-from .modelling.hooked import states
-from . import perturb as perturb
 from . import data as data
+from . import perturb as perturb
+from . import rank_metrics as rank_metrics
+
+# The ranker classes are resolved on first access rather than at import.
+#
+# `modelling.architectures` and `modelling.hooked` carry this package's own
+# encoder implementations, written because TransformerLens 2 had no BERT,
+# ELECTRA or DistilBERT support. They import TransformerLens internals that
+# 4.x removed, so importing them eagerly made every module in the package --
+# including ones with no TransformerLens dependency at all, such as
+# `mechir.util` -- fail under 4.x with the same ModuleNotFoundError.
+#
+# Deferring keeps `from mechir import Cat` working unchanged while letting
+# the parts that do not need those internals import on either version. See
+# docs/upgrading.md.
+_LAZY = {
+    "Cat": "mechir.modelling",
+    "Dot": "mechir.modelling",
+    "GenerativeRanker": "mechir.modelling",
+    "LateInteraction": "mechir.modelling",
+    "MonoT5": "mechir.modelling",
+    "PatchedMixin": "mechir.modelling",
+    "RankT5": "mechir.modelling",
+    "Splade": "mechir.modelling",
+    "conversion": "mechir.modelling.hooked",
+    "states": "mechir.modelling.hooked",
+}
+
+
+def __getattr__(name):
+    if name in _LAZY:
+        from importlib import import_module
+
+        value = getattr(import_module(_LAZY[name]), name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY))

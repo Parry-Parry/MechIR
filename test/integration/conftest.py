@@ -3,7 +3,7 @@
 The marker is applied here rather than repeated as a ``pytestmark`` in every
 module, so a new file in this directory cannot accidentally join the fast
 suite -- `make test`, the Docker image's default command and the per-push CI
-job all select on ``-m "not integration"``, and these tests download ~1.4GB
+job all select on ``-m "not integration"``, and these tests download several GB
 of models and datasets on a cold cache.
 
 ``pytest_collection_modifyitems`` is a session-wide hook even when declared

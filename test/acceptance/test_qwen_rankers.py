@@ -61,7 +61,7 @@ def test_last_token_pooling_matches_huggingface(embedder):
     expected = hidden[torch.arange(hidden.shape[0]), idx]
 
     with torch.no_grad():
-        got = embedder.forward(enc.input_ids, enc.attention_mask)
+        got = embedder.forward(enc.input_ids, enc.attention_mask).cpu()
 
     assert torch.allclose(expected, got, atol=2e-3), (
         f"maxdiff {(expected - got).abs().max().item()}"

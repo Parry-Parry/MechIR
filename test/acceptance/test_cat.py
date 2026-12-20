@@ -1,7 +1,7 @@
 import pytest
-import torch
-from mechir import Cat
 from transformers import AutoTokenizer
+
+from mechir import Cat
 
 
 @pytest.fixture(scope="module")

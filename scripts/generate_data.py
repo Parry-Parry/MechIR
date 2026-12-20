@@ -8,17 +8,18 @@
 # src/mechir/perturb/axiom/proximity.py before running this script.
 from functools import partial
 
-from fire import Fire
 import ir_datasets as irds
 import pandas as pd
 import pyterrier as pt
 import pyterrier.java as java
+from fire import Fire
 
 java.init()
 # Imported after java.init() on purpose: mechir.perturb.index resolves Terrier
 # classes with pt.java.autoclass at import time, which needs a running JVM.
-from mechir.perturb import FrequencyPerturbation, ProximityPerturbation  # noqa: E402
 from tqdm import tqdm  # noqa: E402
+
+from mechir.perturb import FrequencyPerturbation, ProximityPerturbation  # noqa: E402
 
 DL19 = r"msmarco-passage/trec-dl-2019/judged"
 DL20 = r"msmarco-passage/trec-dl-2020/judged"

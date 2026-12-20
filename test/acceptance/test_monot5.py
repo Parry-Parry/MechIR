@@ -80,12 +80,12 @@ def test_hook_names_target_the_encoder_stack(monot5):
 
     T5 is an encoder-decoder, so `HookedEncoderDecoder` names its hooks
     `encoder.{layer}.…` and `decoder.{layer}.…`; every patching run died on
-    `KeyError: '_model.blocks.0.hook_resid_pre'`. Naming is now a property of
+    `KeyError: 'blocks.0.hook_resid_pre'`. Naming is now a property of
     the architecture, so assert the names MonoT5 asks for really exist.
     """
     for component in ("resid_pre", "attn_out", "mlp_out", "z", "pattern"):
         name = monot5._hook_names(component, 0)
-        assert name.startswith("_model.encoder.0."), name
+        assert name.startswith("encoder_blocks.0."), name
         assert name in monot5.hook_dict, name
 
 
