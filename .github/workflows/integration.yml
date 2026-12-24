@@ -7,7 +7,7 @@
 #   Alibaba-NLP/gte-reranker-modernbert-base, lightonai/GTE-ModernColBERT-v1
 #   Alibaba-NLP/gte-modernbert-base and the BERT model of each family
 #   castorini/monot5-small-msmarco-10k                        ~462MB
-#   hotpot_qa (distractor config, via `datasets`)              ~343MB
+#   hotpotqa/hotpot_qa (distractor config, via `datasets`)     ~343MB
 #   cross-encoder/ms-marco-MiniLM-L-6-v2                       ~88MB
 #   ir_datasets vaswani                                       ~8.3MB
 #

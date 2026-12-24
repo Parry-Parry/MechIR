@@ -14,7 +14,7 @@ TREC Deep Learning 2019/2020 has graded judgements (0-3) over MS MARCO
 passages and no answers, so it serves ranker-side work. Note the corpus is
 8.8M passages and ir_datasets will download it on first use.
 
-HotpotQA comes from the HuggingFace ``hotpot_qa`` distractor config rather
+HotpotQA comes from the HuggingFace ``hotpotqa/hotpot_qa`` distractor config rather
 than ir_datasets. ``beir/hotpotqa`` exposes only ``(query_id, text)``, with
 no answer field, so reader metrics cannot be computed from it. The
 distractor config instead gives ten paragraphs per question -- two
@@ -144,7 +144,7 @@ def load_hotpotqa(
     """
     from datasets import load_dataset
 
-    data = load_dataset("hotpot_qa", "distractor", split=split, trust_remote_code=True)
+    data = load_dataset("hotpotqa/hotpot_qa", "distractor", split=split)
 
     examples: List[RagExample] = []
     skipped = 0
